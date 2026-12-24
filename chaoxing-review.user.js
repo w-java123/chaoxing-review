@@ -2,7 +2,7 @@
 // @name         学习通题目导出-本地复习版
 // @namespace    local.chaoxing-review
 // @license      GPL-3.0
-// @version      1.12.0-review.5
+// @version      1.12.0-review.6
 // @run-at       document-start
 // @description  在原题目导出脚本上增加本地复习库：考试页面一键加入，自动收录官方答案或仅题目，文件夹分层整理，无计时刷题并逐题手动核对答案。
 // @author       suyu
@@ -16956,8 +16956,9 @@ Typr["U"] = {
     .cxr-practice { background: #f5f7fb; }
     .cxr-practice-top {
       display: grid;
-      grid-template-columns: 180px minmax(0, 1fr) 160px;
+      grid-template-columns: minmax(0, auto) minmax(0, 1fr) auto;
       align-items: center;
+      column-gap: 12px;
       flex: 0 0 auto;
       min-height: 56px;
       padding: 0 20px;
@@ -16965,10 +16966,14 @@ Typr["U"] = {
       color: #fff;
       box-shadow: 0 4px 14px rgba(25, 40, 72, .16);
     }
-    .cxr-top-back, .cxr-top-end {
+    .cxr-top-left, .cxr-top-right { display: flex; align-items: center; gap: 8px; min-width: 0; }
+    .cxr-top-left { justify-self: start; }
+    .cxr-top-right { justify-self: end; }
+    .cxr-top-back, .cxr-top-original, .cxr-top-end, .cxr-side-toggle {
       display: inline-flex;
       align-items: center;
       gap: 7px;
+      flex: 0 0 auto;
       height: 34px;
       padding: 0 11px;
       border: 1px solid rgba(255, 255, 255, .18);
@@ -16977,11 +16982,14 @@ Typr["U"] = {
       color: #f6f8ff;
       font-size: 13px;
       font-weight: 600;
+      text-decoration: none;
+      white-space: nowrap;
     }
-    .cxr-top-back { justify-self: start; }
     .cxr-top-end { justify-self: end; background: #3d72f2; border-color: #5a89f5; }
-    .cxr-top-back:hover { background: rgba(255, 255, 255, .15); }
+    .cxr-top-back:hover, .cxr-top-original:hover, .cxr-side-toggle:hover { background: rgba(255, 255, 255, .15); }
     .cxr-top-end:hover { background: #2f63e0; }
+    .cxr-side-toggle { cursor: pointer; font-family: inherit; }
+    .cxr-side-toggle[aria-expanded="false"] { border-color: rgba(143, 176, 255, .55); background: rgba(125, 160, 251, .24); }
     .cxr-top-title { min-width: 0; text-align: center; }
     .cxr-top-title strong { display: inline-block; max-width: min(55vw, 720px); overflow: hidden; font-size: 17px; vertical-align: middle; text-overflow: ellipsis; white-space: nowrap; }
     .cxr-top-title span { display: inline-block; margin-left: 10px; padding: 3px 8px; border: 1px solid rgba(255, 255, 255, .22); border-radius: 999px; color: #cbd8ff; font-size: 11px; font-weight: 650; vertical-align: middle; }
@@ -16991,7 +16999,13 @@ Typr["U"] = {
       flex: 1 1 auto;
       min-height: 0;
     }
+    .cxr-practice-layout.is-left-collapsed { grid-template-columns: 0 minmax(0, 1fr) 308px; }
+    .cxr-practice-layout.is-right-collapsed { grid-template-columns: 252px minmax(0, 1fr) 0; }
+    .cxr-practice-layout.is-left-collapsed.is-right-collapsed { grid-template-columns: 0 minmax(0, 1fr) 0; }
+    .cxr-practice-layout.is-left-collapsed .cxr-practice-left,
+    .cxr-practice-layout.is-right-collapsed .cxr-practice-side { display: none; }
     .cxr-practice-left {
+      grid-column: 1;
       overflow: auto;
       padding: 28px 22px 30px;
       border-right: 1px solid #e1e7f1;
@@ -17017,7 +17031,7 @@ Typr["U"] = {
     .cxr-practice-stat span { color: #7a889f; font-size: 13px; }
     .cxr-practice-stat strong { color: #263a5e; font-size: 17px; }
     .cxr-left-note { margin-top: 22px; padding: 12px 13px; border-left: 3px solid #7da0fb; border-radius: 0 8px 8px 0; background: #edf3ff; color: #60718d; font-size: 12px; line-height: 1.75; }
-    .cxr-practice-main { position: relative; overflow: auto; padding: 26px clamp(24px, 4vw, 64px) 80px; background: #fff; scroll-behavior: smooth; }
+    .cxr-practice-main { grid-column: 2; position: relative; overflow: auto; padding: 26px clamp(24px, 4vw, 64px) 80px; background: #fff; scroll-behavior: smooth; }
     .cxr-practice-main-inner { max-width: 940px; margin: 0 auto; }
     .cxr-question { padding: 0 0 30px; margin: 0 0 6px; border-bottom: 1px solid #edf1f6; scroll-margin-top: 18px; }
     .cxr-question:last-child { border-bottom: 0; }
@@ -17117,7 +17131,7 @@ Typr["U"] = {
     .cxr-answer-explanation { margin-top: 10px; padding-top: 9px; border-top: 1px dashed #cde3d4; color: #4e6258; font-size: 13px; line-height: 1.8; }
     .cxr-answer-explanation strong { color: #264a39; }
 
-    .cxr-practice-side { display: flex; flex-direction: column; min-height: 0; border-left: 1px solid #e1e7f1; background: #fff; }
+    .cxr-practice-side { grid-column: 3; display: flex; flex-direction: column; min-height: 0; border-left: 1px solid #e1e7f1; background: #fff; }
     .cxr-side-top { flex: 0 0 auto; padding: 18px 20px 12px; border-bottom: 1px solid #edf1f6; }
     .cxr-legend { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 12px; margin-bottom: 15px; color: #78869d; font-size: 11px; }
     .cxr-legend span { display: inline-flex; align-items: center; gap: 6px; }
@@ -17153,6 +17167,9 @@ Typr["U"] = {
     .cxr-number-btn.is-checked:not(.is-current) { border-color: #b9c6d8; background: #edf2f8; color: #52627b; }
     @media (max-width: 1080px) {
       .cxr-practice-layout { grid-template-columns: 215px minmax(0, 1fr) 250px; }
+      .cxr-practice-layout.is-left-collapsed { grid-template-columns: 0 minmax(0, 1fr) 250px; }
+      .cxr-practice-layout.is-right-collapsed { grid-template-columns: 215px minmax(0, 1fr) 0; }
+      .cxr-practice-layout.is-left-collapsed.is-right-collapsed { grid-template-columns: 0 minmax(0, 1fr) 0; }
       .cxr-row-progress { display: none; }
       .cxr-lib-header { align-items: flex-start; padding: 12px 18px; }
       .cxr-lib-tools { gap: 7px; }
@@ -17160,8 +17177,12 @@ Typr["U"] = {
       .cxr-lib-nav, .cxr-lib-body { padding-left: 18px; padding-right: 18px; }
     }
     @media (max-width: 820px) {
-      .cxr-practice-layout { grid-template-columns: 1fr; }
+      .cxr-practice-layout,
+      .cxr-practice-layout.is-left-collapsed,
+      .cxr-practice-layout.is-right-collapsed,
+      .cxr-practice-layout.is-left-collapsed.is-right-collapsed { grid-template-columns: 1fr; }
       .cxr-practice-left, .cxr-practice-side { display: none; }
+      .cxr-side-toggle { display: none; }
       .cxr-practice-top { grid-template-columns: auto 1fr auto; padding: 0 10px; }
       .cxr-top-title span { display: none; }
       .cxr-lib-summary { display: none; }
@@ -17173,6 +17194,17 @@ Typr["U"] = {
     const url = text(value).trim();
     if (/^data:image\//i.test(url) || /^https?:\/\//i.test(url) || /^\/\//.test(url)) return url;
     return '';
+  }
+
+  function safeExternalUrl(value) {
+    const url = text(value).trim();
+    if (!/^https?:\/\//i.test(url)) return '';
+    try {
+      const parsed = new URL(url);
+      return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed.href : '';
+    } catch (_) {
+      return '';
+    }
   }
 
   function contentHtml(content, fallbackText) {
@@ -17234,6 +17266,8 @@ Typr["U"] = {
     let currentFolderId = ROOT_ID;
     let currentExamId = '';
     let currentQuestionIndex = 0;
+    let leftSidebarCollapsed = false;
+    let rightSidebarCollapsed = false;
     let addBusy = false;
     let saveTimer = null;
     let currentDialog = null;
@@ -17637,6 +17671,13 @@ Typr["U"] = {
       const exam = getExam(library, currentExamId);
       if (!exam) return renderLibraryMarkup();
       const progress = getExamProgress(exam);
+      const originalExamUrl = safeExternalUrl(exam.sourceUrl);
+      const originalExamLink = originalExamUrl
+        ? `<a class="cxr-top-original" href="${escapeHtml(originalExamUrl)}" target="_blank" rel="noopener noreferrer" title="在新标签页打开原学习通考试页面">返回原考试 ↗</a>`
+        : '';
+      const layoutClasses = ['cxr-practice-layout'];
+      if (leftSidebarCollapsed) layoutClasses.push('is-left-collapsed');
+      if (rightSidebarCollapsed) layoutClasses.push('is-right-collapsed');
       const typeOrder = normalizeTypeOrder(exam.typeOrder, exam.questions);
       const groups = typeOrder.map((type, groupIndex) => {
         const numbered = exam.questions
@@ -17652,12 +17693,19 @@ Typr["U"] = {
       return `
         <section class="cxr-overlay cxr-practice">
           <header class="cxr-practice-top">
-            <button type="button" class="cxr-top-back" data-cxr-action="back-to-library">← 返回复习库</button>
+            <div class="cxr-top-left">
+              <button type="button" class="cxr-top-back" data-cxr-action="back-to-library">← 返回复习库</button>
+              ${originalExamLink}
+            </div>
             <div class="cxr-top-title"><strong>${escapeHtml(exam.title)}</strong><span>复习模式</span></div>
-            <button type="button" class="cxr-top-end" data-cxr-action="end-review">结束复习</button>
+            <div class="cxr-top-right">
+              <button type="button" class="cxr-side-toggle" data-cxr-action="toggle-left-sidebar" aria-controls="cxr-practice-left" aria-expanded="${leftSidebarCollapsed ? 'false' : 'true'}" title="${leftSidebarCollapsed ? '展开左栏' : '收起左栏'}">${leftSidebarCollapsed ? '展开左栏' : '收起左栏'}</button>
+              <button type="button" class="cxr-side-toggle" data-cxr-action="toggle-right-sidebar" aria-controls="cxr-practice-side" aria-expanded="${rightSidebarCollapsed ? 'false' : 'true'}" title="${rightSidebarCollapsed ? '展开右栏' : '收起右栏'}">${rightSidebarCollapsed ? '展开右栏' : '收起右栏'}</button>
+              <button type="button" class="cxr-top-end" data-cxr-action="end-review">结束复习</button>
+            </div>
           </header>
-          <div class="cxr-practice-layout">
-            <aside class="cxr-practice-left">
+          <div class="${layoutClasses.join(' ')}">
+            <aside class="cxr-practice-left" id="cxr-practice-left">
               <h2>${escapeHtml(exam.title)}</h2>
               <div class="cxr-mode-card">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4h14v16H5z"/><path d="M8.5 9h7M8.5 13h5"/></svg>
@@ -17678,7 +17726,7 @@ Typr["U"] = {
                 ${exam.questions.map((question, index) => renderQuestionCard(question, index)).join('')}
               </div>
             </main>
-            <aside class="cxr-practice-side">
+            <aside class="cxr-practice-side" id="cxr-practice-side">
               <div class="cxr-side-top">
                 <div class="cxr-legend">
                   <span class="current"><i></i>当前题目</span>
@@ -17968,6 +18016,16 @@ Typr["U"] = {
         currentExamId = '';
         view = 'library';
         render();
+        return;
+      }
+      if (action === 'toggle-left-sidebar' || action === 'toggle-right-sidebar') {
+        if (action === 'toggle-left-sidebar') leftSidebarCollapsed = !leftSidebarCollapsed;
+        else rightSidebarCollapsed = !rightSidebarCollapsed;
+        renderPractice({ preserveScroll: true });
+        const nextFocus = shadow.querySelector(`[data-cxr-action="${action}"]`);
+        if (nextFocus) {
+          try { nextFocus.focus({ preventScroll: true }); } catch (_) {}
+        }
         return;
       }
       if (action === 'select-option') {
