@@ -7654,6 +7654,28 @@ Typr["U"] = {
     return normalizeRichContent(parts);
   }
 
+  function isQuestionMetaOnlyContent(content) {
+    const parts = normalizeRichContent(content);
+    if (parts.some(part => part.type === 'image')) return false;
+    const text = richTextOnly(parts);
+    return !text || /^[（(【\[]?(?:单选题|多选题|单项选择题|多项选择题|填空题|判断题|简答题|论述题|问答题|选择题|计算题|案例分析题|名词解释题|编程题|程序设计题|配伍题|配比选择题|连线题|匹配题|排序题|完形填空题)(?:\s*[,，]\s*\d+(?:\.\d+)?\s*分)?[）)】\]]?$/.test(text);
+  }
+
+  function extractQuestionStemContent(stemEl) {
+    const ownContent = extractRichContent(stemEl);
+    const cleanedOwn = stripQuestionPrefix(ownContent);
+    if (!isQuestionMetaOnlyContent(cleanedOwn) || !stemEl || !stemEl.nextElementSibling) return cleanedOwn;
+    const combined = ownContent.slice();
+    let sibling = stemEl.nextElementSibling;
+    while (sibling) {
+      if (/^(INPUT|TEXTAREA|SELECT|BUTTON|UL|OL)$/.test(sibling.tagName)
+        || (sibling.matches && sibling.matches('.clear, .stem_answer, .answerBg, .Py_answer, .mark_answer, .mark_key, .newAnswerBx, .questionLi'))) break;
+      combined.push(...extractRichContent(sibling));
+      sibling = sibling.nextElementSibling;
+    }
+    return stripQuestionPrefix(normalizeRichContent(combined));
+  }
+
   // 剥离答案标签前缀（如"正确答案："）
   function stripAnswerLabel(content) {
     const parts = (content || []).map(part => part.type === 'text' ? { ...part } : part);
@@ -8830,7 +8852,7 @@ Typr["U"] = {
     let hasCorrectAnswer = false;
 
     questions.forEach(({ question, stemEl, type }) => {
-      const stemContent = stripQuestionPrefix(extractRichContent(stemEl));
+      const stemContent = extractQuestionStemContent(stemEl);
       if (!hasRichContent(stemContent)) return;
       const stem = formatRichForText(stemContent);
 
@@ -9016,7 +9038,7 @@ Typr["U"] = {
 
       const qtContent = titleDiv.querySelector('.qtContent');
       if (!qtContent) return;
-      const stemContent = stripQuestionPrefix(extractRichContent(qtContent));
+      const stemContent = extractQuestionStemContent(qtContent);
       if (!hasRichContent(stemContent)) return;
       const stem = formatRichForText(stemContent);
 
@@ -9173,7 +9195,7 @@ Typr["U"] = {
           const qtContent = qLi.querySelector('.qtContent') || findQuestionStemElement(qLi);
           if (!qtContent) return;
           // 富文本提取题干
-          const stemContent = stripQuestionPrefix(extractRichContent(qtContent));
+          const stemContent = extractQuestionStemContent(qtContent);
           if (!hasRichContent(stemContent)) return;
           const stem = formatRichForText(stemContent);
 
@@ -9230,7 +9252,7 @@ Typr["U"] = {
   function extractFromQuestionLi(qLi, sectionType) {
     const markName = findQuestionStemElement(qLi);
     if (!markName) return null;
-    const stemContent = stripQuestionPrefix(extractRichContent(markName));
+    const stemContent = extractQuestionStemContent(markName);
     if (!hasRichContent(stemContent)) return null;
     const stem = formatRichForText(stemContent);
 
