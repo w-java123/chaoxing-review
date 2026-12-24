@@ -1178,6 +1178,7 @@
   function resultPresentation(question) {
     if (!question.practice.revealed) return null;
     if (!hasOfficialAnswer(question)) return { cls: 'missing', label: '未提取到官方答案' };
+    if (!hasResponse(question)) return { cls: 'self', label: '已查看答案，尚未作答' };
     if (question.practice.result === 'correct') return { cls: 'correct', label: '回答正确' };
     if (question.practice.result === 'wrong') return { cls: 'wrong', label: '回答错误' };
     if (question.practice.selfResult === 'correct') return { cls: 'correct', label: '自评：答对' };
@@ -1524,11 +1525,11 @@
       if (!revealed) {
         actions = `
           <div class="cxr-q-actions">
-            <button type="button" class="cxr-btn cxr-btn-primary cxr-reveal-btn" data-cxr-action="reveal-question" data-index="${index}"${answered ? '' : ' disabled'}>查看本题答案</button>
-            <span class="cxr-action-hint">先完成本题；答案不会自动显示</span>
+            <button type="button" class="cxr-btn cxr-btn-primary cxr-reveal-btn" data-cxr-action="reveal-question" data-index="${index}">查看本题答案</button>
+            <span class="cxr-action-hint">无需先作答；只会展开当前题</span>
           </div>`;
       } else {
-        const canSelf = hasOfficialAnswer(question) && question.practice.result === 'self';
+        const canSelf = hasOfficialAnswer(question) && answered && question.practice.result === 'self';
         const selfButtons = canSelf ? `
           <button type="button" class="cxr-btn cxr-self-btn${question.practice.selfResult === 'correct' ? ' is-active is-correct' : ''}" data-cxr-action="self-mark" data-index="${index}" data-verdict="correct">我答对了</button>
           <button type="button" class="cxr-btn cxr-self-btn${question.practice.selfResult === 'wrong' ? ' is-active is-wrong' : ''}" data-cxr-action="self-mark" data-index="${index}" data-verdict="wrong">我答错了</button>` : '';
@@ -1636,7 +1637,7 @@
                 <div class="cxr-practice-stat"><span>核对正确</span><strong data-cxr-counter="correct">${progress.correct}</strong></div>
                 <div class="cxr-practice-stat"><span>核对错误</span><strong data-cxr-counter="wrong">${progress.wrong}</strong></div>
               </div>
-              <div class="cxr-left-note">所有答案和解析默认隐藏。完成当前题后，点击“查看本题答案”，只会打开这一题；下一题仍然隐藏。</div>
+              <div class="cxr-left-note">所有答案和解析默认隐藏。无需先完成本题，随时点击“查看本题答案”即可核对；只会打开这一题，下一题仍然隐藏。</div>
             </aside>
             <main class="cxr-practice-main">
               <div class="cxr-practice-main-inner">
@@ -1764,8 +1765,6 @@
           badge.classList.toggle('is-answered', answered);
           badge.classList.remove('is-revealed');
         }
-        const reveal = card.querySelector('[data-cxr-action="reveal-question"]');
-        if (reveal) reveal.disabled = !hasResponse(question);
       }
       const numberButton = shadow.querySelector(`.cxr-number-btn[data-index="${index}"]`);
       if (numberButton) {
@@ -1948,7 +1947,7 @@
         const index = Number(target.dataset.index);
         const exam = getExam(library, currentExamId);
         const question = exam && exam.questions[index];
-        if (!question || question.practice.revealed || !hasResponse(question)) return;
+        if (!question || question.practice.revealed) return;
         const result = gradeQuestion(question);
         question.practice.revealed = true;
         question.practice.result = result.status;
@@ -1963,7 +1962,7 @@
         const exam = getExam(library, currentExamId);
         const question = exam && exam.questions[index];
         if (!question || !question.practice.revealed || !['correct', 'wrong'].includes(verdict)) return;
-        if (!hasOfficialAnswer(question) || question.practice.result !== 'self') return;
+        if (!hasOfficialAnswer(question) || !hasResponse(question) || question.practice.result !== 'self') return;
         question.practice.selfResult = verdict;
         saveNow();
         renderPractice({ preserveScroll: true });
