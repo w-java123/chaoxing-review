@@ -201,6 +201,11 @@
     };
     normalized.id = cleanLine(rawQuestion.id, 80) || stableQuestionId(type, normalized, usedIds);
     normalized.practice = normalizePractice(type, rawQuestion.practice);
+    if (!hasOfficialAnswer) {
+      normalized.practice.revealed = false;
+      normalized.practice.result = null;
+      normalized.practice.selfResult = null;
+    }
     return normalized;
   }
 
@@ -587,6 +592,10 @@
       && (cleanLine(question.correctAnswer) || hasRichContent(question.correctAnswerContent)));
   }
 
+  function isAnswerRevealed(question) {
+    return !!(question && question.practice && question.practice.revealed && hasOfficialAnswer(question));
+  }
+
   function gradeQuestion(question) {
     if (!hasOfficialAnswer(question)) return { status: 'missing', label: '未提取到官方答案' };
     if (isChoiceType(question.type)) {
@@ -617,7 +626,7 @@
     for (const question of questions) {
       if (hasResponse(question)) answered += 1;
       if (hasOfficialAnswer(question)) official += 1;
-      if (question.practice && question.practice.revealed) {
+      if (isAnswerRevealed(question)) {
         revealed += 1;
         const result = question.practice.result;
         const self = question.practice.selfResult;
@@ -689,6 +698,7 @@
     .cxr-dock-btn svg { width: 16px; height: 16px; flex: 0 0 auto; }
     .cxr-dock-btn.cxr-dock-add { background: #2563eb; border-color: #2563eb; color: #fff; }
     .cxr-dock-btn.cxr-dock-add:hover:not(:disabled) { background: #1d4ed8; }
+    :host(.cxr-standalone) .cxr-dock { display: none; }
     .cxr-overlay {
       position: fixed;
       inset: 0;
@@ -1176,8 +1186,7 @@
   }
 
   function resultPresentation(question) {
-    if (!question.practice.revealed) return null;
-    if (!hasOfficialAnswer(question)) return { cls: 'missing', label: '未提取到官方答案' };
+    if (!isAnswerRevealed(question)) return null;
     if (!hasResponse(question)) return { cls: 'self', label: '已查看答案，尚未作答' };
     if (question.practice.result === 'correct') return { cls: 'correct', label: '回答正确' };
     if (question.practice.result === 'wrong') return { cls: 'wrong', label: '回答错误' };
@@ -1196,6 +1205,9 @@
       now: () => Date.now(),
       makeId: defaultId,
       confirmDelete: null,
+      standalone: false,
+      openLibraryTab: null,
+      closeLibraryTab: null,
       ...userOptions
     };
     let library = createEmptyLibrary();
@@ -1214,6 +1226,7 @@
     const host = doc.createElement('div');
     host.id = 'cxr-review-root';
     host.setAttribute('data-cxr-review-root', '1');
+    if (options.standalone) host.classList.add('cxr-standalone');
     const shadow = host.attachShadow({ mode: 'open' });
     shadow.innerHTML = `
       <style>${APP_CSS}</style>
@@ -1222,7 +1235,7 @@
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
           <span data-cxr-add-label>加入复习库</span>
         </button>
-        <button type="button" class="cxr-dock-btn" data-cxr-action="open-library">
+        <button type="button" class="cxr-dock-btn" data-cxr-action="open-library" title="在新标签页打开复习库">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7.5A2.5 2.5 0 0 1 5.5 5H10l2 2h6.5A2.5 2.5 0 0 1 21 9.5v8A2.5 2.5 0 0 1 18.5 20h-13A2.5 2.5 0 0 1 3 17.5z"/></svg>
           <span>打开复习库</span>
         </button>
@@ -1469,7 +1482,7 @@
                 <select data-cxr-role="default-folder" aria-label="新考试默认加入文件夹">${folderOptionsHtml(library, library.defaultFolderId)}</select>
               </label>
               <button type="button" class="cxr-btn cxr-btn-primary" data-cxr-action="new-folder">＋ 新建文件夹</button>
-              <button type="button" class="cxr-btn" data-cxr-action="close-overlay">关闭</button>
+              <button type="button" class="cxr-btn" data-cxr-action="close-overlay">${options.standalone ? '关闭标签页' : '关闭'}</button>
             </div>
           </header>
           <div class="cxr-lib-nav">
@@ -1495,7 +1508,7 @@
     function renderOption(question, option, index, questionIndex) {
       const letters = responseLetters(question);
       const selected = letters.includes(option.letter);
-      const revealed = question.practice.revealed;
+      const revealed = isAnswerRevealed(question);
       const official = revealed ? answerToLetters(question) : [];
       const classes = ['cxr-option'];
       if (selected) classes.push('is-selected');
@@ -1509,12 +1522,15 @@
     }
 
     function renderQuestionCard(question, index) {
-      const revealed = question.practice.revealed;
+      const hasOfficial = hasOfficialAnswer(question);
+      const revealed = isAnswerRevealed(question);
       const answered = hasResponse(question);
       const result = resultPresentation(question);
-      const stateLabel = revealed
-        ? (result ? result.label : '已核对')
-        : (answered ? '已作答 · 答案未查看' : '未作答');
+      const stateLabel = !hasOfficial
+        ? (answered ? '已作答 · 无官方答案' : '仅题目 · 无官方答案')
+        : (revealed
+          ? (result ? result.label : '已核对')
+          : (answered ? '已作答 · 答案未查看' : '未作答'));
       const stateClass = revealed ? ' is-revealed' : (answered ? ' is-answered' : '');
       const choices = isChoiceType(question.type) && question.options.length > 0;
       const answerValue = choices ? '' : responseText(question);
@@ -1523,11 +1539,11 @@
         : `<textarea class="cxr-answer-input" data-cxr-answer-input data-index="${index}" placeholder="在这里写下你的答案（只保存在本机复习库）"${revealed ? ' disabled' : ''}>${escapeHtml(answerValue)}</textarea>`;
       let actions = '';
       if (!revealed) {
-        actions = `
+        actions = hasOfficial ? `
           <div class="cxr-q-actions">
             <button type="button" class="cxr-btn cxr-btn-primary cxr-reveal-btn" data-cxr-action="reveal-question" data-index="${index}">查看本题答案</button>
             <span class="cxr-action-hint">无需先作答；只会展开当前题</span>
-          </div>`;
+          </div>` : '';
       } else {
         const canSelf = hasOfficialAnswer(question) && answered && question.practice.result === 'self';
         const selfButtons = canSelf ? `
@@ -1586,7 +1602,7 @@
 
     function renderNumberButton(question, index) {
       const answered = hasResponse(question);
-      const revealed = question.practice.revealed;
+      const revealed = isAnswerRevealed(question);
       const classes = ['cxr-number-btn'];
       if (index === currentQuestionIndex) classes.push('is-current');
       if (answered && !revealed) classes.push('is-answered');
@@ -1637,7 +1653,7 @@
                 <div class="cxr-practice-stat"><span>核对正确</span><strong data-cxr-counter="correct">${progress.correct}</strong></div>
                 <div class="cxr-practice-stat"><span>核对错误</span><strong data-cxr-counter="wrong">${progress.wrong}</strong></div>
               </div>
-              <div class="cxr-left-note">所有答案和解析默认隐藏。无需先完成本题，随时点击“查看本题答案”即可核对；只会打开这一题，下一题仍然隐藏。</div>
+              <div class="cxr-left-note">所有答案和解析默认隐藏。只有收录到官方答案的题才显示“查看本题答案”，无需先作答，点击只会打开这一题；下一题仍然隐藏。</div>
             </aside>
             <main class="cxr-practice-main">
               <div class="cxr-practice-main-inner">
@@ -1761,7 +1777,9 @@
         const badge = card.querySelector('.cxr-q-state');
         if (badge) {
           const answered = hasResponse(question);
-          badge.textContent = answered ? '已作答 · 答案未查看' : '未作答';
+          badge.textContent = !hasOfficialAnswer(question)
+            ? (answered ? '已作答 · 无官方答案' : '仅题目 · 无官方答案')
+            : (answered ? '已作答 · 答案未查看' : '未作答');
           badge.classList.toggle('is-answered', answered);
           badge.classList.remove('is-revealed');
         }
@@ -1815,6 +1833,11 @@
       if (action === 'dialog-ok') { submitDialog(); return; }
       if (action === 'add-exam') { await addCurrentExam(); return; }
       if (action === 'open-library') {
+        if (typeof options.openLibraryTab === 'function') {
+          const opened = options.openLibraryTab();
+          if (opened === false) toast('未能打开新标签页，请允许此站点打开弹出窗口后重试', 'warning', 4800);
+          return;
+        }
         loadLibrary();
         currentFolderId = ROOT_ID;
         currentExamId = '';
@@ -1824,6 +1847,10 @@
       }
       if (action === 'close-overlay') {
         if (saveTimer) saveNow();
+        if (typeof options.closeLibraryTab === 'function') {
+          options.closeLibraryTab();
+          return;
+        }
         view = 'idle';
         currentExamId = '';
         render();
@@ -1929,7 +1956,7 @@
         const index = Number(target.dataset.index);
         const exam = getExam(library, currentExamId);
         const question = exam && exam.questions[index];
-        if (!question || question.practice.revealed || !isChoiceType(question.type)) return;
+        if (!question || isAnswerRevealed(question) || !isChoiceType(question.type)) return;
         const letter = text(target.dataset.letter).toUpperCase();
         const selected = responseLetters(question);
         if (question.type === '多选') {
@@ -1947,7 +1974,7 @@
         const index = Number(target.dataset.index);
         const exam = getExam(library, currentExamId);
         const question = exam && exam.questions[index];
-        if (!question || question.practice.revealed) return;
+        if (!question || !hasOfficialAnswer(question) || isAnswerRevealed(question)) return;
         const result = gradeQuestion(question);
         question.practice.revealed = true;
         question.practice.result = result.status;
@@ -1961,8 +1988,8 @@
         const verdict = target.dataset.verdict;
         const exam = getExam(library, currentExamId);
         const question = exam && exam.questions[index];
-        if (!question || !question.practice.revealed || !['correct', 'wrong'].includes(verdict)) return;
-        if (!hasOfficialAnswer(question) || !hasResponse(question) || question.practice.result !== 'self') return;
+        if (!question || !isAnswerRevealed(question) || !['correct', 'wrong'].includes(verdict)) return;
+        if (!hasResponse(question) || question.practice.result !== 'self') return;
         question.practice.selfResult = verdict;
         saveNow();
         renderPractice({ preserveScroll: true });
@@ -2019,7 +2046,7 @@
       if (!field) return;
       const index = Number(field.dataset.index);
       const question = currentExamQuestions()[index];
-      if (!question || question.practice.revealed) return;
+      if (!question || isAnswerRevealed(question)) return;
       question.practice.response = field.value;
       scheduleSave();
       syncQuestionDom(index);
@@ -2112,6 +2139,7 @@
     responseText,
     hasResponse,
     hasOfficialAnswer,
+    isAnswerRevealed,
     gradeQuestion,
     getExamProgress,
     formatTimestamp
