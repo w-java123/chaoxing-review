@@ -25,8 +25,8 @@ const bridge = await readNormalized(bridgePath);
 
 base = replaceMeta(base, 'name', '学习通题目导出-本地复习版');
 base = replaceMeta(base, 'namespace', 'local.chaoxing-review');
-base = replaceMeta(base, 'version', '1.12.0-review.7');
-base = replaceMeta(base, 'description', '在原题目导出脚本上增加本地复习库：可拖动悬浮入口、一键加入并直达最新题库，自动收录官方答案或仅题目，文件夹分层整理，无计时刷题并逐题手动核对答案。');
+base = replaceMeta(base, 'version', '1.12.0-review.8');
+base = replaceMeta(base, 'description', '在原题目导出脚本上增加本地复习库：隐藏旧导出面板，保留可拖动悬浮入口、一键加入并直达刚加入的题库，自动收录官方答案或仅题目，文件夹分层整理，无计时刷题并逐题手动核对答案。');
 base = base.replace(/^\/\/ @downloadURL .*\r?\n/m, '');
 base = base.replace(/^\/\/ @updateURL .*\r?\n/m, '');
 
