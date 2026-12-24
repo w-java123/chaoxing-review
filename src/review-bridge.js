@@ -1,0 +1,306 @@
+(function () {
+  'use strict';
+
+  const core = globalThis.CxrReviewCore;
+  if (!core || isInIframe) return;
+
+  const CXR_LIBRARY_KEY = 'cxr_review_library_v1';
+  const cxrImageDataUrlCache = new Map();
+  let reviewApp = null;
+
+  function cxrReadLibraryRaw() {
+    try {
+      if (typeof GM_getValue === 'function') {
+        const value = GM_getValue(CXR_LIBRARY_KEY, '');
+        if (!value || typeof value.then !== 'function') {
+          if (value) return value;
+        }
+      }
+    } catch (_) { /* 回退 localStorage */ }
+    try { return localStorage.getItem(CXR_LIBRARY_KEY) || ''; } catch (_) { return ''; }
+  }
+
+  function cxrWriteLibraryRaw(serialized) {
+    const value = typeof serialized === 'string' ? serialized : JSON.stringify(serialized);
+    let gmWritten = false;
+    let gmError = null;
+    try {
+      if (typeof GM_setValue === 'function') {
+        const result = GM_setValue(CXR_LIBRARY_KEY, value);
+        if (!result || typeof result.then !== 'function') gmWritten = true;
+        else gmError = new Error('脚本管理器使用了异步存储接口');
+      }
+    } catch (error) {
+      gmError = error;
+    }
+    if (!gmWritten) {
+      try {
+        localStorage.setItem(CXR_LIBRARY_KEY, value);
+        gmWritten = true;
+      } catch (error) {
+        throw new Error((gmError && gmError.message) || (error && error.message) || '本地存储空间不足');
+      }
+    }
+    return true;
+  }
+
+  function cxrFindTitle(extracted) {
+    let title = String((extracted && extracted.title) || '').replace(/\s+/g, ' ').trim();
+    if (!title) {
+      const titleEl = document.querySelector('.mark_title, .newTestTitle, .TestTitle_name, .exam-title, .test-title');
+      if (titleEl) {
+        try { title = decodeFontCipherText((titleEl.textContent || '').trim(), titleEl); }
+        catch (_) { title = (titleEl.textContent || '').trim(); }
+      }
+    }
+    if (!title) {
+      title = String(document.title || '').replace(/\s+/g, ' ').trim()
+        .replace(/\s*[-_—|]\s*学习通.*$/i, '')
+        .replace(/^考试预览\s*[-_—|]?\s*/, '');
+    }
+    return title.replace(/\s+/g, ' ').trim().substring(0, 160) || '未命名考试';
+  }
+
+  function cxrSourceInfo(hasQuestionIframe) {
+    const context = (hasQuestionIframe && (window.__xxt_iframe_context || window.__xxt_last_iframe_context)) || {};
+    let href = String(context.href || location.href);
+    try {
+      const url = new URL(href, location.href);
+      url.hash = '';
+      href = url.href;
+    } catch (_) { /* 保留原值 */ }
+    return { sourceUrl: href, sourceKey: href };
+  }
+
+  function cxrDeclaredOfficialAnswer(rawQuestion) {
+    if (!rawQuestion) return false;
+    // 原脚本在页面没有标准答案时，可能把“我的答案”临时塞进 correctAnswer。
+    // 这些派生值只能用于错题统计，不能当成官方正确答案带进复习库。
+    if (rawQuestion.correctAnswerSource === 'full-score' || rawQuestion.correctAnswerSource === 'my-answer-editable') {
+      return false;
+    }
+    return hasRichContent(rawQuestion.correctAnswerContent)
+      || !!String(rawQuestion.correctAnswer || '').trim();
+  }
+
+  function cxrBytesToDataUrl(bytes, mime) {
+    const normalizedMime = String(mime || 'image/png').split(';')[0].trim().toLowerCase() || 'image/png';
+    return `data:${normalizedMime};base64,${bytesToBase64(bytes)}`;
+  }
+
+  function cxrHeaderMime(headers) {
+    const match = String(headers || '').match(/content-type\s*:\s*([^\r\n]+)/i);
+    return match ? match[1].trim() : '';
+  }
+
+  async function cxrLoadImageDataUrl(url) {
+    if (!url) return '';
+    if (/^data:image\//i.test(url)) return url;
+    if (cxrImageDataUrlCache.has(url)) return cxrImageDataUrlCache.get(url);
+    const pending = (async () => {
+      try {
+        const asset = await fetchImageAsset(url);
+        if (asset && asset.data) {
+          const mime = asset.type === 'jpg' ? 'image/jpeg' : `image/${asset.type}`;
+          return cxrBytesToDataUrl(asset.data, mime);
+        }
+      } catch (_) { /* 回退脚本管理器跨域请求 */ }
+
+      if (typeof GM_xmlhttpRequest !== 'function') return '';
+      return await new Promise(resolve => {
+        let settled = false;
+        const finish = value => {
+          if (settled) return;
+          settled = true;
+          resolve(value || '');
+        };
+        try {
+          GM_xmlhttpRequest({
+            method: 'GET',
+            url,
+            responseType: 'blob',
+            timeout: 12000,
+            onload: async response => {
+              try {
+                const body = response && response.response;
+                if (!body) return finish('');
+                const mime = (body.type || cxrHeaderMime(response.responseHeaders) || 'image/png').split(';')[0].trim();
+                if (typeof body.arrayBuffer === 'function') {
+                  const buffer = await body.arrayBuffer();
+                  return finish(cxrBytesToDataUrl(new Uint8Array(buffer), mime));
+                }
+                if (body instanceof ArrayBuffer || (typeof ArrayBuffer !== 'undefined' && body.byteLength != null)) {
+                  return finish(cxrBytesToDataUrl(new Uint8Array(body), mime));
+                }
+                finish('');
+              } catch (_) { finish(''); }
+            },
+            onerror: () => finish(''),
+            ontimeout: () => finish(''),
+            onabort: () => finish('')
+          });
+        } catch (_) { finish(''); }
+      });
+    })();
+    cxrImageDataUrlCache.set(url, pending);
+    return pending;
+  }
+
+  async function cxrInlineContent(content, stats, baseUrl) {
+    const parts = core.model.normalizeContent(content);
+    const output = [];
+    for (const part of parts) {
+      if (part.type !== 'image') {
+        output.push(part);
+        continue;
+      }
+      let dataUrl = part.dataUrl || '';
+      if (!dataUrl) {
+        let resolved = part.url || '';
+        if (resolved && !/^data:image\//i.test(resolved)) {
+          try { resolved = new URL(resolved, baseUrl || location.href).href; } catch (_) { /* 保持原值 */ }
+        }
+        dataUrl = await cxrLoadImageDataUrl(resolved);
+      }
+      if (!dataUrl) stats.failed += 1;
+      output.push({
+        ...part,
+        url: part.url || '',
+        ...(dataUrl ? { dataUrl } : {})
+      });
+    }
+    return output;
+  }
+
+  async function cxrBuildReviewPayload(extracted, hasQuestionIframe) {
+    const sourceInfo = cxrSourceInfo(hasQuestionIframe);
+    const baseUrl = sourceInfo.sourceUrl || location.href;
+    const stats = { failed: 0 };
+    const questions = [];
+    const results = (extracted && extracted.results) || {};
+    const typeOrder = [];
+    const rawOrder = Array.isArray(extracted.typeOrder) ? extracted.typeOrder : [];
+    for (const type of [...rawOrder, ...Object.keys(results)]) {
+      if (type && !typeOrder.includes(type) && Array.isArray(results[type]) && results[type].length) {
+        typeOrder.push(type);
+      }
+    }
+    let officialCount = 0;
+    for (const type of typeOrder) {
+      for (const rawQuestion of results[type] || []) {
+        const declaredOfficial = cxrDeclaredOfficialAnswer(rawQuestion);
+        const clone = { ...rawQuestion };
+        if (!declaredOfficial) {
+          clone.correctAnswer = '';
+          clone.correctAnswerContent = [];
+          clone.answer = '';
+          clone.rightAnswer = '';
+          clone.correct = '';
+        }
+        const normalized = normalizeBankQuestion(clone);
+        if (!normalized) continue;
+        const stemContent = await cxrInlineContent(normalized.stemContent || rawQuestion.stemContent || rawQuestion.stem, stats, baseUrl);
+        const options = [];
+        for (const option of normalized.options || []) {
+          options.push({
+            letter: option.letter,
+            text: option.text,
+            content: await cxrInlineContent(option.content || option.text, stats, baseUrl)
+          });
+        }
+        let answerContent = [];
+        if (declaredOfficial) {
+          answerContent = await cxrInlineContent(normalized.correctAnswerContent || normalized.correctAnswer || '', stats, baseUrl);
+        }
+        const answerText = declaredOfficial ? String(normalized.correctAnswer || '').trim() : '';
+        const hasOfficialAnswer = declaredOfficial && (!!answerText || hasRichContent(answerContent));
+        if (hasOfficialAnswer) officialCount += 1;
+        const stem = String(normalized.stem || rawQuestion.stem || '').trim();
+        if (!stem && !hasRichContent(stemContent)) continue;
+        questions.push({
+          type,
+          stem,
+          stemContent,
+          options,
+          hasOfficialAnswer,
+          correctAnswer: hasOfficialAnswer ? answerText : '',
+          correctAnswerContent: hasOfficialAnswer ? answerContent : [],
+          explanation: normalized.explanation || rawQuestion.explanation || rawQuestion.analysis || ''
+        });
+      }
+    }
+    if (!questions.length) throw new Error('没有识别到可保存的题目，请确认题目已经显示在页面上');
+    return {
+      title: cxrFindTitle(extracted),
+      sourceUrl: sourceInfo.sourceUrl,
+      sourceKey: sourceInfo.sourceKey,
+      typeOrder: typeOrder.filter(type => questions.some(question => question.type === type)),
+      questions,
+      imageFailed: stats.failed,
+      answerNote: `${officialCount} 道题带官方答案，${questions.length - officialCount} 道题只保存题目`
+    };
+  }
+
+  function cxrSleep(ms) {
+    return new Promise(resolve => setTimeout(resolve, ms));
+  }
+
+  async function cxrWaitForIframeQuestions(timeout = 12000) {
+    const startedAt = Date.now();
+    const previousSignature = window.__xxt_ignore_iframe_signature || '';
+    const previousMessageAt = window.__xxt_last_iframe_message_at || 0;
+    let nextRequestAt = 0;
+    while (Date.now() - startedAt < timeout) {
+      const now = Date.now();
+      const iframeData = window.__xxt_iframe_data;
+      const signature = iframeDataSignature(iframeData);
+      const isFreshMessage = (window.__xxt_last_iframe_message_at || 0) > previousMessageAt;
+      if (iframeData && hasQuestions(iframeData) && signature && (isFreshMessage || signature !== previousSignature)) {
+        return extract({ preferIframe: true, iframeOnly: true });
+      }
+      if (now >= nextRequestAt) {
+        requestIframeExtraction();
+        nextRequestAt = now + 900;
+      }
+      await cxrSleep(180);
+    }
+    return emptyExtractResult();
+  }
+
+  async function cxrExtractExamForReview() {
+    try { await prepareFontCipherDecoder(document); } catch (_) { /* 字体解密失败时继续按原脚本回退流程提取 */ }
+    const hasQuestionIframe = pageHasQuestionIframe();
+    const navigationPending = Date.now() - (window.__xxt_navigation_started_at || 0) < 6000;
+    let extracted = (navigationPending && hasQuestionIframe)
+      ? emptyExtractResult()
+      : extractFromRoot(document);
+    if (!hasQuestions(extracted)) {
+      if (!hasQuestionIframe) {
+        await cxrSleep(800);
+        if (!pageHasQuestionIframe()) {
+          throw new Error('当前页面没有识别到题目，请打开显示题目内容的考试页面后重试');
+        }
+      }
+      window.__xxt_iframe_data = null;
+      window.__xxt_iframe_context = null;
+      window.__xxt_navigation_started_at = Date.now();
+      requestIframeExtraction();
+      extracted = await cxrWaitForIframeQuestions(12000);
+    }
+    if (!hasQuestions(extracted)) {
+      throw new Error('题目仍在加载或尚未显示，请等页面显示完整后重试');
+    }
+    return cxrBuildReviewPayload(extracted, hasQuestionIframe);
+  }
+
+  function cxrInitReviewLibrary() {
+    if (reviewApp) return;
+    reviewApp = core.createReviewApp({
+      storageRead: cxrReadLibraryRaw,
+      storageWrite: cxrWriteLibraryRaw,
+      extractExam: cxrExtractExamForReview
+    });
+  }
+
+  withDocumentBody(cxrInitReviewLibrary);
+})();
