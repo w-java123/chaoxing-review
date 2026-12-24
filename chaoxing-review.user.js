@@ -2,7 +2,7 @@
 // @name         学习通题目导出-本地复习版
 // @namespace    local.chaoxing-review
 // @license      GPL-3.0
-// @version      1.12.0-review.8
+// @version      1.12.0-review.9
 // @run-at       document-start
 // @description  在原题目导出脚本上增加本地复习库：隐藏旧导出面板，保留可拖动悬浮入口、一键加入并直达刚加入的题库，自动收录官方答案或仅题目，文件夹分层整理，无计时刷题并逐题手动核对答案。
 // @author       suyu
@@ -17007,7 +17007,7 @@ Typr["U"] = {
     .cxr-top-left, .cxr-top-right { display: flex; align-items: center; gap: 8px; min-width: 0; }
     .cxr-top-left { justify-self: start; }
     .cxr-top-right { justify-self: end; }
-    .cxr-top-back, .cxr-top-original, .cxr-top-end, .cxr-side-toggle {
+    .cxr-top-back, .cxr-top-original, .cxr-top-end {
       display: inline-flex;
       align-items: center;
       gap: 7px;
@@ -17024,24 +17024,50 @@ Typr["U"] = {
       white-space: nowrap;
     }
     .cxr-top-end { justify-self: end; background: #3d72f2; border-color: #5a89f5; }
-    .cxr-top-back:hover, .cxr-top-original:hover, .cxr-side-toggle:hover { background: rgba(255, 255, 255, .15); }
+    .cxr-top-back:hover, .cxr-top-original:hover { background: rgba(255, 255, 255, .15); }
     .cxr-top-end:hover { background: #2f63e0; }
-    .cxr-side-toggle { cursor: pointer; font-family: inherit; }
-    .cxr-side-toggle[aria-expanded="false"] { border-color: rgba(143, 176, 255, .55); background: rgba(125, 160, 251, .24); }
     .cxr-top-title { min-width: 0; text-align: center; }
     .cxr-top-title strong { display: inline-block; max-width: min(55vw, 720px); overflow: hidden; font-size: 17px; vertical-align: middle; text-overflow: ellipsis; white-space: nowrap; }
     .cxr-top-title span { display: inline-block; margin-left: 10px; padding: 3px 8px; border: 1px solid rgba(255, 255, 255, .22); border-radius: 999px; color: #cbd8ff; font-size: 11px; font-weight: 650; vertical-align: middle; }
     .cxr-practice-layout {
+      --cxr-left-width: 252px;
+      --cxr-right-width: 308px;
+      position: relative;
       display: grid;
-      grid-template-columns: 252px minmax(0, 1fr) 308px;
+      grid-template-columns: var(--cxr-left-width) minmax(0, 1fr) var(--cxr-right-width);
       flex: 1 1 auto;
       min-height: 0;
     }
-    .cxr-practice-layout.is-left-collapsed { grid-template-columns: 0 minmax(0, 1fr) 308px; }
-    .cxr-practice-layout.is-right-collapsed { grid-template-columns: 252px minmax(0, 1fr) 0; }
+    .cxr-practice-layout.is-left-collapsed { grid-template-columns: 0 minmax(0, 1fr) var(--cxr-right-width); }
+    .cxr-practice-layout.is-right-collapsed { grid-template-columns: var(--cxr-left-width) minmax(0, 1fr) 0; }
     .cxr-practice-layout.is-left-collapsed.is-right-collapsed { grid-template-columns: 0 minmax(0, 1fr) 0; }
     .cxr-practice-layout.is-left-collapsed .cxr-practice-left,
     .cxr-practice-layout.is-right-collapsed .cxr-practice-side { display: none; }
+    .cxr-side-handle {
+      position: absolute;
+      top: 40%;
+      z-index: 3;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 26px;
+      height: 76px;
+      padding: 0;
+      border: 1px solid #d5dfef;
+      border-radius: 10px;
+      background: #fff;
+      color: #60718d;
+      box-shadow: 0 6px 16px rgba(37, 58, 102, .16);
+      transform: translateY(-50%);
+      transition: background .15s ease, border-color .15s ease, color .15s ease, box-shadow .15s ease;
+    }
+    .cxr-side-handle svg { width: 16px; height: 16px; }
+    .cxr-side-handle:hover { border-color: #b8ceff; background: #edf3ff; color: #2f67f6; box-shadow: 0 8px 20px rgba(47, 103, 246, .2); }
+    .cxr-side-handle[aria-expanded="false"] { border-color: #aac5ff; background: #eef4ff; color: #2f67f6; }
+    .cxr-side-handle-left { left: calc(var(--cxr-left-width) - 13px); }
+    .cxr-side-handle-right { right: calc(var(--cxr-right-width) - 13px); }
+    .cxr-practice-layout.is-left-collapsed .cxr-side-handle-left { left: 0; border-radius: 0 10px 10px 0; }
+    .cxr-practice-layout.is-right-collapsed .cxr-side-handle-right { right: 0; border-radius: 10px 0 0 10px; }
     .cxr-practice-left {
       grid-column: 1;
       overflow: auto;
@@ -17204,10 +17230,7 @@ Typr["U"] = {
     .cxr-number-btn.is-wrong:not(.is-current) { border-color: #e78b8b; background: #ffe6e6; color: #b42318; }
     .cxr-number-btn.is-checked:not(.is-current) { border-color: #b9c6d8; background: #edf2f8; color: #52627b; }
     @media (max-width: 1080px) {
-      .cxr-practice-layout { grid-template-columns: 215px minmax(0, 1fr) 250px; }
-      .cxr-practice-layout.is-left-collapsed { grid-template-columns: 0 minmax(0, 1fr) 250px; }
-      .cxr-practice-layout.is-right-collapsed { grid-template-columns: 215px minmax(0, 1fr) 0; }
-      .cxr-practice-layout.is-left-collapsed.is-right-collapsed { grid-template-columns: 0 minmax(0, 1fr) 0; }
+      .cxr-practice-layout { --cxr-left-width: 215px; --cxr-right-width: 250px; }
       .cxr-row-progress { display: none; }
       .cxr-lib-header { align-items: flex-start; padding: 12px 18px; }
       .cxr-lib-tools { gap: 7px; }
@@ -17220,7 +17243,7 @@ Typr["U"] = {
       .cxr-practice-layout.is-right-collapsed,
       .cxr-practice-layout.is-left-collapsed.is-right-collapsed { grid-template-columns: 1fr; }
       .cxr-practice-left, .cxr-practice-side { display: none; }
-      .cxr-side-toggle { display: none; }
+      .cxr-side-handle { display: none; }
       .cxr-practice-top { grid-template-columns: auto 1fr auto; padding: 0 10px; }
       .cxr-top-title span { display: none; }
       .cxr-lib-summary { display: none; }
@@ -17871,8 +17894,6 @@ Typr["U"] = {
             </div>
             <div class="cxr-top-title"><strong>${escapeHtml(exam.title)}</strong><span>复习模式</span></div>
             <div class="cxr-top-right">
-              <button type="button" class="cxr-side-toggle" data-cxr-action="toggle-left-sidebar" aria-controls="cxr-practice-left" aria-expanded="${leftSidebarCollapsed ? 'false' : 'true'}" title="${leftSidebarCollapsed ? '展开左栏' : '收起左栏'}">${leftSidebarCollapsed ? '展开左栏' : '收起左栏'}</button>
-              <button type="button" class="cxr-side-toggle" data-cxr-action="toggle-right-sidebar" aria-controls="cxr-practice-side" aria-expanded="${rightSidebarCollapsed ? 'false' : 'true'}" title="${rightSidebarCollapsed ? '展开右栏' : '收起右栏'}">${rightSidebarCollapsed ? '展开右栏' : '收起右栏'}</button>
               <button type="button" class="cxr-top-end" data-cxr-action="end-review">结束复习</button>
             </div>
           </header>
@@ -17914,6 +17935,12 @@ Typr["U"] = {
                 <div class="cxr-row-meta" style="white-space:normal;margin-top:7px">已有 ${progress.official} 题带官方答案${progress.missing ? `，${progress.missing} 题只保存了题目` : ''}。已核对 ${progress.revealed} / ${progress.total} 题。</div>
               </div>
             </aside>
+            <button type="button" class="cxr-side-handle cxr-side-handle-left" data-cxr-action="toggle-left-sidebar" aria-controls="cxr-practice-left" aria-expanded="${leftSidebarCollapsed ? 'false' : 'true'}" aria-label="${leftSidebarCollapsed ? '展开左栏' : '收起左栏'}" title="${leftSidebarCollapsed ? '展开左栏' : '收起左栏'}">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${leftSidebarCollapsed ? 'm9 6 6 6-6 6' : 'm15 6-6 6 6 6'}"/></svg>
+            </button>
+            <button type="button" class="cxr-side-handle cxr-side-handle-right" data-cxr-action="toggle-right-sidebar" aria-controls="cxr-practice-side" aria-expanded="${rightSidebarCollapsed ? 'false' : 'true'}" aria-label="${rightSidebarCollapsed ? '展开右栏' : '收起右栏'}" title="${rightSidebarCollapsed ? '展开右栏' : '收起右栏'}">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${rightSidebarCollapsed ? 'm15 6-6 6 6 6' : 'm9 6 6 6-6 6'}"/></svg>
+            </button>
           </div>
         </section>`;
     }
