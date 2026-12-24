@@ -138,6 +138,17 @@
     return { sourceUrl: href, sourceKey: href };
   }
 
+  function cxrExtractionLabel(sourceMode, sourceUrl, nativePaper) {
+    const href = String(sourceUrl || '');
+    const isWork = !!(nativePaper && nativePaper.kind === 'work')
+      || sourceMode === 'native-work'
+      || sourceMode === 'native-work-api'
+      || /\/work\/(?:dowork|view)(?:[/?#]|$)/i.test(href)
+      || /[?&](?:workId|workid|workRelationId)=/i.test(href);
+    const viaApi = sourceMode === 'native' || sourceMode === 'native-work-api';
+    return `${viaApi ? '接口读取' : '页面读取'}（${isWork ? '作业' : '考试'}）`;
+  }
+
   function cxrDeclaredOfficialAnswer(rawQuestion) {
     if (!rawQuestion) return false;
     if (rawQuestion.correctAnswerSource === 'full-score' || rawQuestion.correctAnswerSource === 'my-answer-editable') {
@@ -239,7 +250,9 @@
   async function cxrBuildReviewPayload(extracted, hasQuestionIframe, extractionSource = 'page') {
     const sourceInfo = cxrSourceInfo(hasQuestionIframe);
     const baseUrl = sourceInfo.sourceUrl || location.href;
-    const sourceMode = extractionSource === 'native' || extractionSource === 'native-work'
+    const sourceMode = extractionSource === 'native'
+      || extractionSource === 'native-work'
+      || extractionSource === 'native-work-api'
       ? extractionSource : 'page';
     const nativePaper = sourceMode !== 'page' && extracted && extracted.nativePaper
       ? extracted.nativePaper : null;
@@ -299,16 +312,16 @@
     }
     if (!questions.length) throw new Error('没有识别到可保存的题目，请确认题目已经显示在页面上');
     let answerNote = `${officialCount} 道题带官方答案，${questions.length - officialCount} 道题只保存题目`;
+    const sourceLabel = cxrExtractionLabel(sourceMode, sourceInfo.sourceUrl, nativePaper);
     if (nativePaper) {
-      const nativeLabel = sourceMode === 'native-work' ? '原生作业' : '原生整卷';
       const expanded = nativePaper.expandedSubQuestions > 0
-        ? `${nativeLabel} ${nativePaper.paperCount} 题（含 ${nativePaper.expandedSubQuestions} 道复合小题，拆分为 ${questions.length} 道可作答题目）`
-        : `${nativeLabel}共 ${questions.length} 题`;
+        ? `${sourceLabel} ${nativePaper.paperCount} 题（含 ${nativePaper.expandedSubQuestions} 道复合小题，拆分为 ${questions.length} 道可作答题目）`
+        : `${sourceLabel}共 ${questions.length} 题`;
       const missingCount = questions.length - officialCount;
       answerNote = `${expanded}，${officialCount} 道带官方答案`
         + (missingCount > 0 ? `，${missingCount} 道只保存题目` : '');
     } else if (sourceMode === 'page') {
-      answerNote = `页面提取：${answerNote}`;
+      answerNote = `${sourceLabel}：${answerNote}`;
     }
     return {
       title: cxrFindTitle(extracted),
@@ -366,7 +379,7 @@
         const nativeWork = await CxrExamNative.collectReviewWork(document);
         if (nativeWork && hasQuestions(nativeWork)) {
           extracted = nativeWork;
-          extractionSource = 'native-work';
+          extractionSource = nativeWork.extractionSource || 'native-work';
         }
       } catch (_) {}
     }

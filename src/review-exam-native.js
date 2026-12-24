@@ -880,7 +880,7 @@
           }
         }
         const extracted = toReviewExtraction(list);
-        extracted.extractionSource = 'native-work';
+        extracted.extractionSource = method === 'api' ? 'native-work-api' : 'native-work';
         extracted.nativePaper.kind = 'work';
         extracted.nativePaper.method = method || 'dom';
         debug.ok = extracted.nativePaper.leafCount > 0;

@@ -20,13 +20,22 @@
   const CN_NUMBERS = ['一', '二', '三', '四', '五', '六', '七', '八', '九', '十', '十一', '十二'];
 
   function normalizeExtractionSource(value) {
-    return value === 'native' || value === 'native-work' ? value : 'page';
+    return value === 'native' || value === 'native-work' || value === 'native-work-api' ? value : 'page';
   }
 
-  function extractionSourceLabel(value) {
-    if (value === 'native') return '原生整卷';
-    if (value === 'native-work') return '原生作业';
-    return '页面提取';
+  function extractionSourceMeta(value, sourceUrl) {
+    const normalized = normalizeExtractionSource(value);
+    const href = text(sourceUrl);
+    const isWork = normalized === 'native-work'
+      || normalized === 'native-work-api'
+      || /\/work\/(?:dowork|view)(?:[/?#]|$)/i.test(href)
+      || /[?&](?:workId|workid|workRelationId)=/i.test(href);
+    const viaApi = normalized === 'native' || normalized === 'native-work-api';
+    return {
+      label: `${viaApi ? '接口读取' : '页面读取'}（${isWork ? '作业' : '考试'}）`,
+      kindLabel: isWork ? '作业' : '考试',
+      viaApi
+    };
   }
 
   function text(value) {
@@ -1702,7 +1711,8 @@
     function renderExamRow(exam) {
       const progress = getExamProgress(exam);
       const percent = progress.total ? Math.round(progress.revealed / progress.total * 100) : 0;
-      const sourceLabel = extractionSourceLabel(exam.extractionSource);
+      const sourceMeta = extractionSourceMeta(exam.extractionSource, exam.sourceUrl);
+      const sourceLabel = sourceMeta.label;
       const answerMeta = progress.missing
         ? `<b>${progress.official}</b> 题有官方答案 · ${progress.missing} 题仅题目`
         : `全部 <b>${progress.official}</b> 题有官方答案`;
@@ -1890,14 +1900,15 @@
       const exam = getExam(library, currentExamId);
       if (!exam) return renderLibraryMarkup();
       const progress = getExamProgress(exam);
-      const sourceIsNative = exam.extractionSource === 'native' || exam.extractionSource === 'native-work';
-      const sourceLabel = extractionSourceLabel(exam.extractionSource);
+      const sourceMeta = extractionSourceMeta(exam.extractionSource, exam.sourceUrl);
+      const sourceIsNative = sourceMeta.viaApi;
+      const sourceLabel = sourceMeta.label;
       const sourceClass = sourceIsNative ? 'is-native' : 'is-page';
-      const sourceTitle = exam.extractionSource === 'native-work'
-        ? '题目来源：学习通作业作答页原生题目读取'
-        : sourceIsNative
-          ? '题目来源：学习通考试作答页原生整卷接口'
-          : '题目来源：学习通考试或作业页面内容提取（原生读取未返回可用题目时自动回退）';
+      const sourceTitle = sourceMeta.viaApi
+        ? sourceMeta.kindLabel === '作业'
+          ? '题目来源：学习通作业原生接口只读读取'
+          : '题目来源：学习通考试作答页原生整卷接口'
+        : `题目来源：学习通${sourceMeta.kindLabel}页面内容读取（接口未返回可用题目时自动回退）`;
       const originalExamUrl = safeExternalUrl(exam.sourceUrl);
       const originalExamLink = originalExamUrl
         ? `<a class="cxr-top-original" href="${escapeHtml(originalExamUrl)}" target="_blank" rel="noopener noreferrer" title="在新标签页打开原学习通考试页面">返回原考试 ↗</a>`

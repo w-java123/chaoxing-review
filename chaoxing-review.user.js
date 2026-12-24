@@ -2,7 +2,7 @@
 // @name         学习通题目导出-本地复习版
 // @namespace    local.chaoxing-review
 // @license      GPL-3.0
-// @version      1.14.0
+// @version      1.14.1
 // @run-at       document-start
 // @description  在原题目导出脚本上增加本地复习库：隐藏旧导出面板，保留可拖动悬浮入口、一键加入并直达刚加入的题库，原生读取考试与作业题目，自动收录官方答案或仅题目，文件夹分层整理，无计时刷题并逐题手动核对答案。
 // @homepageURL  https://github.com/w-java123/chaoxing-review
@@ -16031,13 +16031,22 @@ Typr["U"] = {
   const CN_NUMBERS = ['一', '二', '三', '四', '五', '六', '七', '八', '九', '十', '十一', '十二'];
 
   function normalizeExtractionSource(value) {
-    return value === 'native' || value === 'native-work' ? value : 'page';
+    return value === 'native' || value === 'native-work' || value === 'native-work-api' ? value : 'page';
   }
 
-  function extractionSourceLabel(value) {
-    if (value === 'native') return '原生整卷';
-    if (value === 'native-work') return '原生作业';
-    return '页面提取';
+  function extractionSourceMeta(value, sourceUrl) {
+    const normalized = normalizeExtractionSource(value);
+    const href = text(sourceUrl);
+    const isWork = normalized === 'native-work'
+      || normalized === 'native-work-api'
+      || /\/work\/(?:dowork|view)(?:[/?#]|$)/i.test(href)
+      || /[?&](?:workId|workid|workRelationId)=/i.test(href);
+    const viaApi = normalized === 'native' || normalized === 'native-work-api';
+    return {
+      label: `${viaApi ? '接口读取' : '页面读取'}（${isWork ? '作业' : '考试'}）`,
+      kindLabel: isWork ? '作业' : '考试',
+      viaApi
+    };
   }
 
   function text(value) {
@@ -17713,7 +17722,8 @@ Typr["U"] = {
     function renderExamRow(exam) {
       const progress = getExamProgress(exam);
       const percent = progress.total ? Math.round(progress.revealed / progress.total * 100) : 0;
-      const sourceLabel = extractionSourceLabel(exam.extractionSource);
+      const sourceMeta = extractionSourceMeta(exam.extractionSource, exam.sourceUrl);
+      const sourceLabel = sourceMeta.label;
       const answerMeta = progress.missing
         ? `<b>${progress.official}</b> 题有官方答案 · ${progress.missing} 题仅题目`
         : `全部 <b>${progress.official}</b> 题有官方答案`;
@@ -17901,14 +17911,15 @@ Typr["U"] = {
       const exam = getExam(library, currentExamId);
       if (!exam) return renderLibraryMarkup();
       const progress = getExamProgress(exam);
-      const sourceIsNative = exam.extractionSource === 'native' || exam.extractionSource === 'native-work';
-      const sourceLabel = extractionSourceLabel(exam.extractionSource);
+      const sourceMeta = extractionSourceMeta(exam.extractionSource, exam.sourceUrl);
+      const sourceIsNative = sourceMeta.viaApi;
+      const sourceLabel = sourceMeta.label;
       const sourceClass = sourceIsNative ? 'is-native' : 'is-page';
-      const sourceTitle = exam.extractionSource === 'native-work'
-        ? '题目来源：学习通作业作答页原生题目读取'
-        : sourceIsNative
-          ? '题目来源：学习通考试作答页原生整卷接口'
-          : '题目来源：学习通考试或作业页面内容提取（原生读取未返回可用题目时自动回退）';
+      const sourceTitle = sourceMeta.viaApi
+        ? sourceMeta.kindLabel === '作业'
+          ? '题目来源：学习通作业原生接口只读读取'
+          : '题目来源：学习通考试作答页原生整卷接口'
+        : `题目来源：学习通${sourceMeta.kindLabel}页面内容读取（接口未返回可用题目时自动回退）`;
       const originalExamUrl = safeExternalUrl(exam.sourceUrl);
       const originalExamLink = originalExamUrl
         ? `<a class="cxr-top-original" href="${escapeHtml(originalExamUrl)}" target="_blank" rel="noopener noreferrer" title="在新标签页打开原学习通考试页面">返回原考试 ↗</a>`
@@ -19393,7 +19404,7 @@ Typr["U"] = {
           }
         }
         const extracted = toReviewExtraction(list);
-        extracted.extractionSource = 'native-work';
+        extracted.extractionSource = method === 'api' ? 'native-work-api' : 'native-work';
         extracted.nativePaper.kind = 'work';
         extracted.nativePaper.method = method || 'dom';
         debug.ok = extracted.nativePaper.leafCount > 0;
@@ -19553,6 +19564,17 @@ Typr["U"] = {
     return { sourceUrl: href, sourceKey: href };
   }
 
+  function cxrExtractionLabel(sourceMode, sourceUrl, nativePaper) {
+    const href = String(sourceUrl || '');
+    const isWork = !!(nativePaper && nativePaper.kind === 'work')
+      || sourceMode === 'native-work'
+      || sourceMode === 'native-work-api'
+      || /\/work\/(?:dowork|view)(?:[/?#]|$)/i.test(href)
+      || /[?&](?:workId|workid|workRelationId)=/i.test(href);
+    const viaApi = sourceMode === 'native' || sourceMode === 'native-work-api';
+    return `${viaApi ? '接口读取' : '页面读取'}（${isWork ? '作业' : '考试'}）`;
+  }
+
   function cxrDeclaredOfficialAnswer(rawQuestion) {
     if (!rawQuestion) return false;
     if (rawQuestion.correctAnswerSource === 'full-score' || rawQuestion.correctAnswerSource === 'my-answer-editable') {
@@ -19654,7 +19676,9 @@ Typr["U"] = {
   async function cxrBuildReviewPayload(extracted, hasQuestionIframe, extractionSource = 'page') {
     const sourceInfo = cxrSourceInfo(hasQuestionIframe);
     const baseUrl = sourceInfo.sourceUrl || location.href;
-    const sourceMode = extractionSource === 'native' || extractionSource === 'native-work'
+    const sourceMode = extractionSource === 'native'
+      || extractionSource === 'native-work'
+      || extractionSource === 'native-work-api'
       ? extractionSource : 'page';
     const nativePaper = sourceMode !== 'page' && extracted && extracted.nativePaper
       ? extracted.nativePaper : null;
@@ -19714,16 +19738,16 @@ Typr["U"] = {
     }
     if (!questions.length) throw new Error('没有识别到可保存的题目，请确认题目已经显示在页面上');
     let answerNote = `${officialCount} 道题带官方答案，${questions.length - officialCount} 道题只保存题目`;
+    const sourceLabel = cxrExtractionLabel(sourceMode, sourceInfo.sourceUrl, nativePaper);
     if (nativePaper) {
-      const nativeLabel = sourceMode === 'native-work' ? '原生作业' : '原生整卷';
       const expanded = nativePaper.expandedSubQuestions > 0
-        ? `${nativeLabel} ${nativePaper.paperCount} 题（含 ${nativePaper.expandedSubQuestions} 道复合小题，拆分为 ${questions.length} 道可作答题目）`
-        : `${nativeLabel}共 ${questions.length} 题`;
+        ? `${sourceLabel} ${nativePaper.paperCount} 题（含 ${nativePaper.expandedSubQuestions} 道复合小题，拆分为 ${questions.length} 道可作答题目）`
+        : `${sourceLabel}共 ${questions.length} 题`;
       const missingCount = questions.length - officialCount;
       answerNote = `${expanded}，${officialCount} 道带官方答案`
         + (missingCount > 0 ? `，${missingCount} 道只保存题目` : '');
     } else if (sourceMode === 'page') {
-      answerNote = `页面提取：${answerNote}`;
+      answerNote = `${sourceLabel}：${answerNote}`;
     }
     return {
       title: cxrFindTitle(extracted),
@@ -19781,7 +19805,7 @@ Typr["U"] = {
         const nativeWork = await CxrExamNative.collectReviewWork(document);
         if (nativeWork && hasQuestions(nativeWork)) {
           extracted = nativeWork;
-          extractionSource = 'native-work';
+          extractionSource = nativeWork.extractionSource || 'native-work';
         }
       } catch (_) {}
     }
