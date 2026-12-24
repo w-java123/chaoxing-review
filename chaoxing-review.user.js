@@ -2,9 +2,9 @@
 // @name         学习通题目导出-本地复习版
 // @namespace    local.chaoxing-review
 // @license      GPL-3.0
-// @version      1.13.1
+// @version      1.14.0
 // @run-at       document-start
-// @description  在原题目导出脚本上增加本地复习库：隐藏旧导出面板，保留可拖动悬浮入口、一键加入并直达刚加入的题库，自动收录官方答案或仅题目，文件夹分层整理，无计时刷题并逐题手动核对答案。
+// @description  在原题目导出脚本上增加本地复习库：隐藏旧导出面板，保留可拖动悬浮入口、一键加入并直达刚加入的题库，原生读取考试与作业题目，自动收录官方答案或仅题目，文件夹分层整理，无计时刷题并逐题手动核对答案。
 // @homepageURL  https://github.com/w-java123/chaoxing-review
 // @supportURL   https://github.com/w-java123/chaoxing-review/issues
 // @downloadURL  https://raw.githubusercontent.com/w-java123/chaoxing-review/master/chaoxing-review.user.js
@@ -16030,6 +16030,16 @@ Typr["U"] = {
   };
   const CN_NUMBERS = ['一', '二', '三', '四', '五', '六', '七', '八', '九', '十', '十一', '十二'];
 
+  function normalizeExtractionSource(value) {
+    return value === 'native' || value === 'native-work' ? value : 'page';
+  }
+
+  function extractionSourceLabel(value) {
+    if (value === 'native') return '原生整卷';
+    if (value === 'native-work') return '原生作业';
+    return '页面提取';
+  }
+
   function text(value) {
     return value == null ? '' : String(value);
   }
@@ -16244,7 +16254,7 @@ Typr["U"] = {
       title: cleanLine(rawExam.title, 160) || '未命名考试',
       sourceUrl: text(rawExam.sourceUrl).substring(0, 4096),
       sourceKey: text(rawExam.sourceKey).substring(0, 4096),
-      extractionSource: rawExam.extractionSource === 'native' ? 'native' : 'page',
+      extractionSource: normalizeExtractionSource(rawExam.extractionSource),
       addedAt,
       updatedAt,
       typeOrder: normalizeTypeOrder(rawExam.typeOrder, questions),
@@ -16503,7 +16513,7 @@ Typr["U"] = {
       title: cleanLine(payload.title, 160) || '未命名考试',
       sourceUrl: text(payload.sourceUrl).substring(0, 4096),
       sourceKey: text(payload.sourceKey).substring(0, 4096),
-      extractionSource: payload.extractionSource === 'native' ? 'native' : 'page',
+      extractionSource: normalizeExtractionSource(payload.extractionSource),
       questions: incomingQuestions,
       typeOrder: normalizeTypeOrder(payload.typeOrder || typeOrder, incomingQuestions)
     };
@@ -17703,7 +17713,7 @@ Typr["U"] = {
     function renderExamRow(exam) {
       const progress = getExamProgress(exam);
       const percent = progress.total ? Math.round(progress.revealed / progress.total * 100) : 0;
-      const sourceLabel = exam.extractionSource === 'native' ? '原生整卷' : '页面提取';
+      const sourceLabel = extractionSourceLabel(exam.extractionSource);
       const answerMeta = progress.missing
         ? `<b>${progress.official}</b> 题有官方答案 · ${progress.missing} 题仅题目`
         : `全部 <b>${progress.official}</b> 题有官方答案`;
@@ -17891,12 +17901,14 @@ Typr["U"] = {
       const exam = getExam(library, currentExamId);
       if (!exam) return renderLibraryMarkup();
       const progress = getExamProgress(exam);
-      const sourceIsNative = exam.extractionSource === 'native';
-      const sourceLabel = sourceIsNative ? '原生整卷' : '页面提取';
+      const sourceIsNative = exam.extractionSource === 'native' || exam.extractionSource === 'native-work';
+      const sourceLabel = extractionSourceLabel(exam.extractionSource);
       const sourceClass = sourceIsNative ? 'is-native' : 'is-page';
-      const sourceTitle = sourceIsNative
-        ? '题目来源：学习通考试作答页原生整卷接口'
-        : '题目来源：学习通考试页面内容提取（原生接口未返回可用题目时自动回退）';
+      const sourceTitle = exam.extractionSource === 'native-work'
+        ? '题目来源：学习通作业作答页原生题目读取'
+        : sourceIsNative
+          ? '题目来源：学习通考试作答页原生整卷接口'
+          : '题目来源：学习通考试或作业页面内容提取（原生读取未返回可用题目时自动回退）';
       const originalExamUrl = safeExternalUrl(exam.sourceUrl);
       const originalExamLink = originalExamUrl
         ? `<a class="cxr-top-original" href="${escapeHtml(originalExamUrl)}" target="_blank" rel="noopener noreferrer" title="在新标签页打开原学习通考试页面">返回原考试 ↗</a>`
@@ -18621,10 +18633,11 @@ Typr["U"] = {
       return base + '/exam/test/reVersionTestStartNew?' + query.toString();
     }
 
-    function fetchExamHtml(url) {
+    function fetchExamHtml(url, timeoutMs = 12000) {
       return new Promise(resolve => {
         let settled = false;
         let timer = 0;
+        const activeTimeout = Math.max(1000, Number(timeoutMs) || 12000);
         const done = value => {
           if (settled) return;
           settled = true;
@@ -18638,7 +18651,7 @@ Typr["U"] = {
             GM_xmlhttpRequest({
               method: 'GET',
               url,
-              timeout: 20000,
+              timeout: activeTimeout,
               onload: response => done(Number(response.status) === 200 ? response.responseText : ''),
               onerror: () => done(''),
               ontimeout: () => done(''),
@@ -18648,7 +18661,7 @@ Typr["U"] = {
         };
         try {
           const controller = typeof AbortController === 'function' ? new AbortController() : null;
-          if (controller) timer = setTimeout(() => { try { controller.abort(); } catch (_) {} }, 12000);
+          if (controller) timer = setTimeout(() => { try { controller.abort(); } catch (_) {} }, activeTimeout);
           fetch(url, { credentials: 'include', signal: controller ? controller.signal : undefined })
             .then(response => (response && response.ok ? response.text() : ''))
             .then(text => {
@@ -19002,6 +19015,190 @@ Typr["U"] = {
       return out;
     }
 
+    function readWorkAnsweringParams(root) {
+      if (!root || !root.querySelector) return null;
+      let href = '';
+      try { href = root.location && root.location.href || ''; } catch (_) {}
+      if (!href) {
+        try { href = root.ownerDocument && root.ownerDocument.location && root.ownerDocument.location.href || ''; } catch (_) {}
+      }
+      if (!href) { try { href = location.href; } catch (_) {} }
+      let url = null;
+      try { url = new URL(href); } catch (_) {}
+      const path = String((url && url.pathname) || href || '');
+      const isWorkPath = /\/mooc2\/work\/dowork(?:\/|$)/i.test(path) || /\/work\/dowork(?:\/|$)/i.test(path);
+      const read = id => {
+        const el = root.querySelector('#' + id);
+        if (!el) return '';
+        return String(el.value || el.getAttribute('value') || '').trim();
+      };
+      const fromUrl = (...names) => {
+        if (!url) return '';
+        for (const name of names) {
+          const value = String(url.searchParams.get(name) || '').trim();
+          if (value) return value;
+        }
+        return '';
+      };
+      const workId = read('workId') || fromUrl('workId', 'workid');
+      if (!isWorkPath && !workId) return null;
+      const totalQuestionNum = parseInt(
+        read('totalQuestionNum') || fromUrl('totalQuestionNum', 'totalQuestionNum') || '0',
+        10
+      );
+      return {
+        href,
+        courseId: read('courseId') || fromUrl('courseId', 'courseid'),
+        classId: read('classId') || fromUrl('classId', 'clazzId'),
+        cpi: read('cpi') || fromUrl('cpi'),
+        workId,
+        answerId: read('answerId') || fromUrl('answerId', 'answerid'),
+        enc: read('enc') || fromUrl('enc'),
+        standardEnc: read('standardEnc') || fromUrl('standardEnc'),
+        encWork: read('enc_work') || fromUrl('enc_work'),
+        knowledgeId: read('knowledgeId') || fromUrl('knowledgeId', 'knowledgeid'),
+        jobid: read('jobid') || fromUrl('jobid', 'jobId'),
+        originJobId: read('originJobId') || fromUrl('originJobId', 'originJobid'),
+        oldWorkId: read('oldWorkId') || fromUrl('oldWorkId', 'oldWorkid'),
+        type: read('type') || fromUrl('type'),
+        ktoken: read('ktoken') || fromUrl('ktoken'),
+        totalQuestionNum: Number.isFinite(totalQuestionNum) ? totalQuestionNum : 0
+      };
+    }
+
+    function resolveWorkApiUrl(root, params) {
+      if (!params || !params.workId || !params.courseId || !params.classId || !params.enc) return '';
+      let href = '';
+      try { href = root.location && root.location.href || ''; } catch (_) {}
+      if (!href) {
+        try { href = root.ownerDocument && root.ownerDocument.location && root.ownerDocument.location.href || ''; } catch (_) {}
+      }
+      if (!href) { try { href = location.href; } catch (_) {} }
+      const matched = String(href).match(/^(https?:\/\/[^/?#]+)(\/.*?)?\/mooc2\/work\/dowork/i);
+      let endpoint = '';
+      if (matched) endpoint = matched[1] + (matched[2] || '') + '/api/work';
+      else {
+        try { endpoint = location.origin + '/mooc-ans/api/work'; } catch (_) {}
+      }
+      if (!endpoint) return '';
+      const query = new URLSearchParams({
+        api: '1',
+        workId: params.workId,
+        needRedirect: 'true',
+        skipHeader: 'true',
+        clazzId: params.classId,
+        cpi: params.cpi || '',
+        enc: params.enc,
+        mooc2: '1',
+        courseid: params.courseId,
+        ut: 's'
+      });
+      if (params.jobid) query.set('jobid', params.jobid);
+      if (params.originJobId) query.set('originJobId', params.originJobId);
+      if (params.oldWorkId) query.set('oldWorkId', params.oldWorkId);
+      if (params.knowledgeId) query.set('knowledgeid', params.knowledgeId);
+      if (params.ktoken) query.set('ktoken', params.ktoken);
+      if (params.type) query.set('type', params.type);
+      return endpoint + '?' + query.toString();
+    }
+
+    function resolveWorkReviewUrl(root, params) {
+      if (!params || !params.workId) return '';
+      let href = '';
+      try { href = root.location && root.location.href || ''; } catch (_) {}
+      if (!href) {
+        try { href = root.ownerDocument && root.ownerDocument.location && root.ownerDocument.location.href || ''; } catch (_) {}
+      }
+      if (!href) { try { href = location.href; } catch (_) {} }
+      let reviewUrl = null;
+      try { reviewUrl = new URL(href); } catch (_) { return ''; }
+      if (!/\/mooc2\/work\/dowork(?:\/|$)/i.test(reviewUrl.pathname)) return '';
+      reviewUrl.pathname = reviewUrl.pathname.replace(/\/dowork$/i, '/view');
+      reviewUrl.hash = '';
+      reviewUrl.searchParams.set('selectTimes', '0');
+      return reviewUrl.href;
+    }
+
+    function extractWorkOfficialAnswerContent(qEl) {
+      if (!qEl || !qEl.querySelector) return [];
+      const direct = qEl.querySelector('.newAnswerBx .correctAnswerBx .correctAnswer .answerCon');
+      if (direct) {
+        const content = stripAnswerLabel(extractRichContent(direct));
+        if (hasRichContent(content)) return content;
+      }
+      const marked = qEl.querySelector(
+        '.mark_answer, .rightAnswerContent, .mark_key .colorGreen, .mark_fill.colorGreen, .newAnswerBx .correctAnswerBx'
+      );
+      if (!marked) return [];
+      const content = extractCorrectAnswerContent(qEl);
+      return hasRichContent(content) ? content : [];
+    }
+
+    function resolveWorkQuestionType(qEl, markName) {
+      const directSources = [
+        qEl.getAttribute('typename'),
+        qEl.getAttribute('data-type-name'),
+        qEl.getAttribute('data-question-type'),
+        qEl.getAttribute('data-type'),
+        markName && markName.querySelector('.colorShallow')
+          ? markName.querySelector('.colorShallow').textContent : '',
+        qEl.querySelector('.newZy_TItle, .questionType, .question_type, .typeName, .type_name')
+          ? qEl.querySelector('.newZy_TItle, .questionType, .question_type, .typeName, .type_name').textContent : ''
+      ];
+      for (const source of directSources) {
+        const detected = detectTypeFromLabelText(source);
+        if (detected) return detected;
+      }
+      let sibling = qEl.previousElementSibling;
+      for (let count = 0; sibling && count < 4; count += 1, sibling = sibling.previousElementSibling) {
+        if (!sibling.matches || !sibling.matches('.type_tit, .newTestType, h2')) continue;
+        return detectTypeFromLabelText(sibling.textContent || '') || UNSURE;
+      }
+      return UNSURE;
+    }
+
+    function parseWorkPaperQuestions(doc) {
+      const out = [];
+      if (!doc || !doc.querySelectorAll) return out;
+      let candidates = Array.from(doc.querySelectorAll(
+        '.questionLi[typename], .questionLi.singleQuesId, .questionLi[data]'
+      ));
+      if (!candidates.length) candidates = Array.from(doc.querySelectorAll('.questionLi'));
+      if (!candidates.length) candidates = Array.from(doc.querySelectorAll('.TiMu.newTiMu, .TiMu'));
+      const seenNodes = new Set();
+      const seenIds = new Set();
+      candidates.forEach(candidate => {
+        if (!candidate || seenNodes.has(candidate) || candidate.closest('.xxt-own-ui')) return;
+        const isTiMu = candidate.matches && candidate.matches('.TiMu');
+        const parentQuestion = candidate.parentElement && candidate.parentElement.closest
+          && candidate.parentElement.closest(isTiMu ? '.TiMu' : '.questionLi');
+        if (parentQuestion) return;
+        seenNodes.add(candidate);
+        const qid = examQuestionIdOf(candidate);
+        if (qid && seenIds.has(qid)) return;
+        const markName = candidate.querySelector('.mark_name');
+        const type = resolveWorkQuestionType(candidate, markName);
+        const stemContent = extractExamQuestionStemContent(candidate);
+        if (!hasRichContent(stemContent)) return;
+        const officialContent = extractWorkOfficialAnswerContent(candidate);
+        if (qid) seenIds.add(qid);
+        out.push({
+          qid,
+          qnum: examQuestionNumberOf(candidate, out.length),
+          type,
+          stem: formatRichForText(stemContent),
+          stemContent,
+          options: extractChoiceOptions(candidate),
+          correctAnswer: richTextOnly(officialContent),
+          correctAnswerContent: officialContent,
+          myAnswer: '',
+          explanation: '',
+          isWrong: false
+        });
+      });
+      return out;
+    }
+
     function mergeExamPaperAnswers(baseList, answerList) {
       const byId = new Map();
       const usedIds = new Set();
@@ -19158,7 +19355,62 @@ Typr["U"] = {
       }
     }
 
-    return { collectReviewPaper };
+    async function collectReviewWork(root) {
+      const debug = { ok: false, stage: 'start', questions: 0, answers: 0, method: '' };
+      try {
+        const params = readWorkAnsweringParams(root);
+        if (!params) { debug.stage = 'not-work-page'; return null; }
+        const domList = parseWorkPaperQuestions(root);
+        let list = domList;
+        let method = domList.length ? 'dom' : '';
+        debug.questions = domList.length;
+        const expected = Math.max(0, Number(params.totalQuestionNum) || 0);
+        const needsApi = !domList.length || expected <= 0 || domList.length < expected;
+        if (needsApi) {
+          debug.stage = 'work-api';
+          const apiUrl = resolveWorkApiUrl(root, params);
+          if (apiUrl) {
+            const apiHtml = await fetchExamHtml(apiUrl, 6000);
+            const apiList = apiHtml ? parseWorkPaperQuestions(parseExamHtmlDocument(apiHtml)) : [];
+            if (apiList.length && apiList.length >= list.length) {
+              list = apiList;
+              method = 'api';
+              debug.questions = list.length;
+            }
+          }
+        }
+        if (!list.length) { debug.stage = 'empty'; return null; }
+        if (!list.some(hasNativeAnswer) && params.answerId) {
+          debug.stage = 'work-review';
+          const reviewUrl = resolveWorkReviewUrl(root, params);
+          if (reviewUrl) {
+            const reviewHtml = await fetchExamHtml(reviewUrl, 4000);
+            const reviewList = reviewHtml ? parseWorkPaperQuestions(parseExamHtmlDocument(reviewHtml)) : [];
+            const matchingAnswers = reviewList.filter(answer =>
+              answer.qid && list.some(question => question.qid === answer.qid && hasNativeAnswer(answer))
+            );
+            if (matchingAnswers.length) mergeExamPaperAnswers(list, matchingAnswers);
+          }
+        }
+        const extracted = toReviewExtraction(list);
+        extracted.extractionSource = 'native-work';
+        extracted.nativePaper.kind = 'work';
+        extracted.nativePaper.method = method || 'dom';
+        debug.ok = extracted.nativePaper.leafCount > 0;
+        debug.stage = debug.ok ? 'done' : 'empty';
+        debug.answers = extracted.nativePaper.answeredLeafCount;
+        debug.method = extracted.nativePaper.method;
+        return debug.ok ? extracted : null;
+      } catch (error) {
+        debug.stage = 'error';
+        debug.error = String((error && error.message) || error || '').slice(0, 160);
+        return null;
+      } finally {
+        try { window.__cxr_work_native_debug = debug; } catch (_) {}
+      }
+    }
+
+    return { collectReviewPaper, collectReviewWork };
   })();
 
 (function () {
@@ -19402,8 +19654,9 @@ Typr["U"] = {
   async function cxrBuildReviewPayload(extracted, hasQuestionIframe, extractionSource = 'page') {
     const sourceInfo = cxrSourceInfo(hasQuestionIframe);
     const baseUrl = sourceInfo.sourceUrl || location.href;
-    const sourceMode = extractionSource === 'native' ? 'native' : 'page';
-    const nativePaper = sourceMode === 'native' && extracted && extracted.nativePaper
+    const sourceMode = extractionSource === 'native' || extractionSource === 'native-work'
+      ? extractionSource : 'page';
+    const nativePaper = sourceMode !== 'page' && extracted && extracted.nativePaper
       ? extracted.nativePaper : null;
     const stats = { failed: 0 };
     const questions = [];
@@ -19462,9 +19715,10 @@ Typr["U"] = {
     if (!questions.length) throw new Error('没有识别到可保存的题目，请确认题目已经显示在页面上');
     let answerNote = `${officialCount} 道题带官方答案，${questions.length - officialCount} 道题只保存题目`;
     if (nativePaper) {
+      const nativeLabel = sourceMode === 'native-work' ? '原生作业' : '原生整卷';
       const expanded = nativePaper.expandedSubQuestions > 0
-        ? `原生整卷 ${nativePaper.paperCount} 题（含 ${nativePaper.expandedSubQuestions} 道复合小题，拆分为 ${questions.length} 道可作答题目）`
-        : `原生整卷共 ${questions.length} 题`;
+        ? `${nativeLabel} ${nativePaper.paperCount} 题（含 ${nativePaper.expandedSubQuestions} 道复合小题，拆分为 ${questions.length} 道可作答题目）`
+        : `${nativeLabel}共 ${questions.length} 题`;
       const missingCount = questions.length - officialCount;
       answerNote = `${expanded}，${officialCount} 道带官方答案`
         + (missingCount > 0 ? `，${missingCount} 道只保存题目` : '');
@@ -19522,6 +19776,15 @@ Typr["U"] = {
         extractionSource = 'native';
       }
     } catch (_) {}
+    if (!hasQuestions(extracted) && typeof CxrExamNative.collectReviewWork === 'function') {
+      try {
+        const nativeWork = await CxrExamNative.collectReviewWork(document);
+        if (nativeWork && hasQuestions(nativeWork)) {
+          extracted = nativeWork;
+          extractionSource = 'native-work';
+        }
+      } catch (_) {}
+    }
     const navigationPending = Date.now() - (window.__xxt_navigation_started_at || 0) < 6000;
     if (!hasQuestions(extracted)) {
       extracted = (navigationPending && hasQuestionIframe)
@@ -19532,7 +19795,7 @@ Typr["U"] = {
       if (!hasQuestionIframe) {
         await cxrSleep(800);
         if (!pageHasQuestionIframe()) {
-          throw new Error('当前页面没有识别到题目，请打开显示题目内容的考试页面后重试');
+          throw new Error('当前页面没有识别到题目，请打开显示题目内容的考试或作业页面后重试');
         }
       }
       window.__xxt_iframe_data = null;

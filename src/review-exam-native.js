@@ -120,10 +120,11 @@
       return base + '/exam/test/reVersionTestStartNew?' + query.toString();
     }
 
-    function fetchExamHtml(url) {
+    function fetchExamHtml(url, timeoutMs = 12000) {
       return new Promise(resolve => {
         let settled = false;
         let timer = 0;
+        const activeTimeout = Math.max(1000, Number(timeoutMs) || 12000);
         const done = value => {
           if (settled) return;
           settled = true;
@@ -137,7 +138,7 @@
             GM_xmlhttpRequest({
               method: 'GET',
               url,
-              timeout: 20000,
+              timeout: activeTimeout,
               onload: response => done(Number(response.status) === 200 ? response.responseText : ''),
               onerror: () => done(''),
               ontimeout: () => done(''),
@@ -147,7 +148,7 @@
         };
         try {
           const controller = typeof AbortController === 'function' ? new AbortController() : null;
-          if (controller) timer = setTimeout(() => { try { controller.abort(); } catch (_) {} }, 12000);
+          if (controller) timer = setTimeout(() => { try { controller.abort(); } catch (_) {} }, activeTimeout);
           fetch(url, { credentials: 'include', signal: controller ? controller.signal : undefined })
             .then(response => (response && response.ok ? response.text() : ''))
             .then(text => {
@@ -501,6 +502,190 @@
       return out;
     }
 
+    function readWorkAnsweringParams(root) {
+      if (!root || !root.querySelector) return null;
+      let href = '';
+      try { href = root.location && root.location.href || ''; } catch (_) {}
+      if (!href) {
+        try { href = root.ownerDocument && root.ownerDocument.location && root.ownerDocument.location.href || ''; } catch (_) {}
+      }
+      if (!href) { try { href = location.href; } catch (_) {} }
+      let url = null;
+      try { url = new URL(href); } catch (_) {}
+      const path = String((url && url.pathname) || href || '');
+      const isWorkPath = /\/mooc2\/work\/dowork(?:\/|$)/i.test(path) || /\/work\/dowork(?:\/|$)/i.test(path);
+      const read = id => {
+        const el = root.querySelector('#' + id);
+        if (!el) return '';
+        return String(el.value || el.getAttribute('value') || '').trim();
+      };
+      const fromUrl = (...names) => {
+        if (!url) return '';
+        for (const name of names) {
+          const value = String(url.searchParams.get(name) || '').trim();
+          if (value) return value;
+        }
+        return '';
+      };
+      const workId = read('workId') || fromUrl('workId', 'workid');
+      if (!isWorkPath && !workId) return null;
+      const totalQuestionNum = parseInt(
+        read('totalQuestionNum') || fromUrl('totalQuestionNum', 'totalQuestionNum') || '0',
+        10
+      );
+      return {
+        href,
+        courseId: read('courseId') || fromUrl('courseId', 'courseid'),
+        classId: read('classId') || fromUrl('classId', 'clazzId'),
+        cpi: read('cpi') || fromUrl('cpi'),
+        workId,
+        answerId: read('answerId') || fromUrl('answerId', 'answerid'),
+        enc: read('enc') || fromUrl('enc'),
+        standardEnc: read('standardEnc') || fromUrl('standardEnc'),
+        encWork: read('enc_work') || fromUrl('enc_work'),
+        knowledgeId: read('knowledgeId') || fromUrl('knowledgeId', 'knowledgeid'),
+        jobid: read('jobid') || fromUrl('jobid', 'jobId'),
+        originJobId: read('originJobId') || fromUrl('originJobId', 'originJobid'),
+        oldWorkId: read('oldWorkId') || fromUrl('oldWorkId', 'oldWorkid'),
+        type: read('type') || fromUrl('type'),
+        ktoken: read('ktoken') || fromUrl('ktoken'),
+        totalQuestionNum: Number.isFinite(totalQuestionNum) ? totalQuestionNum : 0
+      };
+    }
+
+    function resolveWorkApiUrl(root, params) {
+      if (!params || !params.workId || !params.courseId || !params.classId || !params.enc) return '';
+      let href = '';
+      try { href = root.location && root.location.href || ''; } catch (_) {}
+      if (!href) {
+        try { href = root.ownerDocument && root.ownerDocument.location && root.ownerDocument.location.href || ''; } catch (_) {}
+      }
+      if (!href) { try { href = location.href; } catch (_) {} }
+      const matched = String(href).match(/^(https?:\/\/[^/?#]+)(\/.*?)?\/mooc2\/work\/dowork/i);
+      let endpoint = '';
+      if (matched) endpoint = matched[1] + (matched[2] || '') + '/api/work';
+      else {
+        try { endpoint = location.origin + '/mooc-ans/api/work'; } catch (_) {}
+      }
+      if (!endpoint) return '';
+      const query = new URLSearchParams({
+        api: '1',
+        workId: params.workId,
+        needRedirect: 'true',
+        skipHeader: 'true',
+        clazzId: params.classId,
+        cpi: params.cpi || '',
+        enc: params.enc,
+        mooc2: '1',
+        courseid: params.courseId,
+        ut: 's'
+      });
+      if (params.jobid) query.set('jobid', params.jobid);
+      if (params.originJobId) query.set('originJobId', params.originJobId);
+      if (params.oldWorkId) query.set('oldWorkId', params.oldWorkId);
+      if (params.knowledgeId) query.set('knowledgeid', params.knowledgeId);
+      if (params.ktoken) query.set('ktoken', params.ktoken);
+      if (params.type) query.set('type', params.type);
+      return endpoint + '?' + query.toString();
+    }
+
+    function resolveWorkReviewUrl(root, params) {
+      if (!params || !params.workId) return '';
+      let href = '';
+      try { href = root.location && root.location.href || ''; } catch (_) {}
+      if (!href) {
+        try { href = root.ownerDocument && root.ownerDocument.location && root.ownerDocument.location.href || ''; } catch (_) {}
+      }
+      if (!href) { try { href = location.href; } catch (_) {} }
+      let reviewUrl = null;
+      try { reviewUrl = new URL(href); } catch (_) { return ''; }
+      if (!/\/mooc2\/work\/dowork(?:\/|$)/i.test(reviewUrl.pathname)) return '';
+      reviewUrl.pathname = reviewUrl.pathname.replace(/\/dowork$/i, '/view');
+      reviewUrl.hash = '';
+      reviewUrl.searchParams.set('selectTimes', '0');
+      return reviewUrl.href;
+    }
+
+    function extractWorkOfficialAnswerContent(qEl) {
+      if (!qEl || !qEl.querySelector) return [];
+      const direct = qEl.querySelector('.newAnswerBx .correctAnswerBx .correctAnswer .answerCon');
+      if (direct) {
+        const content = stripAnswerLabel(extractRichContent(direct));
+        if (hasRichContent(content)) return content;
+      }
+      const marked = qEl.querySelector(
+        '.mark_answer, .rightAnswerContent, .mark_key .colorGreen, .mark_fill.colorGreen, .newAnswerBx .correctAnswerBx'
+      );
+      if (!marked) return [];
+      const content = extractCorrectAnswerContent(qEl);
+      return hasRichContent(content) ? content : [];
+    }
+
+    function resolveWorkQuestionType(qEl, markName) {
+      const directSources = [
+        qEl.getAttribute('typename'),
+        qEl.getAttribute('data-type-name'),
+        qEl.getAttribute('data-question-type'),
+        qEl.getAttribute('data-type'),
+        markName && markName.querySelector('.colorShallow')
+          ? markName.querySelector('.colorShallow').textContent : '',
+        qEl.querySelector('.newZy_TItle, .questionType, .question_type, .typeName, .type_name')
+          ? qEl.querySelector('.newZy_TItle, .questionType, .question_type, .typeName, .type_name').textContent : ''
+      ];
+      for (const source of directSources) {
+        const detected = detectTypeFromLabelText(source);
+        if (detected) return detected;
+      }
+      let sibling = qEl.previousElementSibling;
+      for (let count = 0; sibling && count < 4; count += 1, sibling = sibling.previousElementSibling) {
+        if (!sibling.matches || !sibling.matches('.type_tit, .newTestType, h2')) continue;
+        return detectTypeFromLabelText(sibling.textContent || '') || UNSURE;
+      }
+      return UNSURE;
+    }
+
+    function parseWorkPaperQuestions(doc) {
+      const out = [];
+      if (!doc || !doc.querySelectorAll) return out;
+      let candidates = Array.from(doc.querySelectorAll(
+        '.questionLi[typename], .questionLi.singleQuesId, .questionLi[data]'
+      ));
+      if (!candidates.length) candidates = Array.from(doc.querySelectorAll('.questionLi'));
+      if (!candidates.length) candidates = Array.from(doc.querySelectorAll('.TiMu.newTiMu, .TiMu'));
+      const seenNodes = new Set();
+      const seenIds = new Set();
+      candidates.forEach(candidate => {
+        if (!candidate || seenNodes.has(candidate) || candidate.closest('.xxt-own-ui')) return;
+        const isTiMu = candidate.matches && candidate.matches('.TiMu');
+        const parentQuestion = candidate.parentElement && candidate.parentElement.closest
+          && candidate.parentElement.closest(isTiMu ? '.TiMu' : '.questionLi');
+        if (parentQuestion) return;
+        seenNodes.add(candidate);
+        const qid = examQuestionIdOf(candidate);
+        if (qid && seenIds.has(qid)) return;
+        const markName = candidate.querySelector('.mark_name');
+        const type = resolveWorkQuestionType(candidate, markName);
+        const stemContent = extractExamQuestionStemContent(candidate);
+        if (!hasRichContent(stemContent)) return;
+        const officialContent = extractWorkOfficialAnswerContent(candidate);
+        if (qid) seenIds.add(qid);
+        out.push({
+          qid,
+          qnum: examQuestionNumberOf(candidate, out.length),
+          type,
+          stem: formatRichForText(stemContent),
+          stemContent,
+          options: extractChoiceOptions(candidate),
+          correctAnswer: richTextOnly(officialContent),
+          correctAnswerContent: officialContent,
+          myAnswer: '',
+          explanation: '',
+          isWrong: false
+        });
+      });
+      return out;
+    }
+
     function mergeExamPaperAnswers(baseList, answerList) {
       const byId = new Map();
       const usedIds = new Set();
@@ -657,5 +842,60 @@
       }
     }
 
-    return { collectReviewPaper };
+    async function collectReviewWork(root) {
+      const debug = { ok: false, stage: 'start', questions: 0, answers: 0, method: '' };
+      try {
+        const params = readWorkAnsweringParams(root);
+        if (!params) { debug.stage = 'not-work-page'; return null; }
+        const domList = parseWorkPaperQuestions(root);
+        let list = domList;
+        let method = domList.length ? 'dom' : '';
+        debug.questions = domList.length;
+        const expected = Math.max(0, Number(params.totalQuestionNum) || 0);
+        const needsApi = !domList.length || expected <= 0 || domList.length < expected;
+        if (needsApi) {
+          debug.stage = 'work-api';
+          const apiUrl = resolveWorkApiUrl(root, params);
+          if (apiUrl) {
+            const apiHtml = await fetchExamHtml(apiUrl, 6000);
+            const apiList = apiHtml ? parseWorkPaperQuestions(parseExamHtmlDocument(apiHtml)) : [];
+            if (apiList.length && apiList.length >= list.length) {
+              list = apiList;
+              method = 'api';
+              debug.questions = list.length;
+            }
+          }
+        }
+        if (!list.length) { debug.stage = 'empty'; return null; }
+        if (!list.some(hasNativeAnswer) && params.answerId) {
+          debug.stage = 'work-review';
+          const reviewUrl = resolveWorkReviewUrl(root, params);
+          if (reviewUrl) {
+            const reviewHtml = await fetchExamHtml(reviewUrl, 4000);
+            const reviewList = reviewHtml ? parseWorkPaperQuestions(parseExamHtmlDocument(reviewHtml)) : [];
+            const matchingAnswers = reviewList.filter(answer =>
+              answer.qid && list.some(question => question.qid === answer.qid && hasNativeAnswer(answer))
+            );
+            if (matchingAnswers.length) mergeExamPaperAnswers(list, matchingAnswers);
+          }
+        }
+        const extracted = toReviewExtraction(list);
+        extracted.extractionSource = 'native-work';
+        extracted.nativePaper.kind = 'work';
+        extracted.nativePaper.method = method || 'dom';
+        debug.ok = extracted.nativePaper.leafCount > 0;
+        debug.stage = debug.ok ? 'done' : 'empty';
+        debug.answers = extracted.nativePaper.answeredLeafCount;
+        debug.method = extracted.nativePaper.method;
+        return debug.ok ? extracted : null;
+      } catch (error) {
+        debug.stage = 'error';
+        debug.error = String((error && error.message) || error || '').slice(0, 160);
+        return null;
+      } finally {
+        try { window.__cxr_work_native_debug = debug; } catch (_) {}
+      }
+    }
+
+    return { collectReviewPaper, collectReviewWork };
   })();

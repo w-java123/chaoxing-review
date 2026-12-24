@@ -239,8 +239,9 @@
   async function cxrBuildReviewPayload(extracted, hasQuestionIframe, extractionSource = 'page') {
     const sourceInfo = cxrSourceInfo(hasQuestionIframe);
     const baseUrl = sourceInfo.sourceUrl || location.href;
-    const sourceMode = extractionSource === 'native' ? 'native' : 'page';
-    const nativePaper = sourceMode === 'native' && extracted && extracted.nativePaper
+    const sourceMode = extractionSource === 'native' || extractionSource === 'native-work'
+      ? extractionSource : 'page';
+    const nativePaper = sourceMode !== 'page' && extracted && extracted.nativePaper
       ? extracted.nativePaper : null;
     const stats = { failed: 0 };
     const questions = [];
@@ -299,9 +300,10 @@
     if (!questions.length) throw new Error('没有识别到可保存的题目，请确认题目已经显示在页面上');
     let answerNote = `${officialCount} 道题带官方答案，${questions.length - officialCount} 道题只保存题目`;
     if (nativePaper) {
+      const nativeLabel = sourceMode === 'native-work' ? '原生作业' : '原生整卷';
       const expanded = nativePaper.expandedSubQuestions > 0
-        ? `原生整卷 ${nativePaper.paperCount} 题（含 ${nativePaper.expandedSubQuestions} 道复合小题，拆分为 ${questions.length} 道可作答题目）`
-        : `原生整卷共 ${questions.length} 题`;
+        ? `${nativeLabel} ${nativePaper.paperCount} 题（含 ${nativePaper.expandedSubQuestions} 道复合小题，拆分为 ${questions.length} 道可作答题目）`
+        : `${nativeLabel}共 ${questions.length} 题`;
       const missingCount = questions.length - officialCount;
       answerNote = `${expanded}，${officialCount} 道带官方答案`
         + (missingCount > 0 ? `，${missingCount} 道只保存题目` : '');
@@ -359,6 +361,15 @@
         extractionSource = 'native';
       }
     } catch (_) {}
+    if (!hasQuestions(extracted) && typeof CxrExamNative.collectReviewWork === 'function') {
+      try {
+        const nativeWork = await CxrExamNative.collectReviewWork(document);
+        if (nativeWork && hasQuestions(nativeWork)) {
+          extracted = nativeWork;
+          extractionSource = 'native-work';
+        }
+      } catch (_) {}
+    }
     const navigationPending = Date.now() - (window.__xxt_navigation_started_at || 0) < 6000;
     if (!hasQuestions(extracted)) {
       extracted = (navigationPending && hasQuestionIframe)
@@ -369,7 +380,7 @@
       if (!hasQuestionIframe) {
         await cxrSleep(800);
         if (!pageHasQuestionIframe()) {
-          throw new Error('当前页面没有识别到题目，请打开显示题目内容的考试页面后重试');
+          throw new Error('当前页面没有识别到题目，请打开显示题目内容的考试或作业页面后重试');
         }
       }
       window.__xxt_iframe_data = null;
