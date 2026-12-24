@@ -236,9 +236,12 @@
     return output;
   }
 
-  async function cxrBuildReviewPayload(extracted, hasQuestionIframe) {
+  async function cxrBuildReviewPayload(extracted, hasQuestionIframe, extractionSource = 'page') {
     const sourceInfo = cxrSourceInfo(hasQuestionIframe);
     const baseUrl = sourceInfo.sourceUrl || location.href;
+    const sourceMode = extractionSource === 'native' ? 'native' : 'page';
+    const nativePaper = sourceMode === 'native' && extracted && extracted.nativePaper
+      ? extracted.nativePaper : null;
     const stats = { failed: 0 };
     const questions = [];
     const results = (extracted && extracted.results) || {};
@@ -294,6 +297,17 @@
       }
     }
     if (!questions.length) throw new Error('没有识别到可保存的题目，请确认题目已经显示在页面上');
+    let answerNote = `${officialCount} 道题带官方答案，${questions.length - officialCount} 道题只保存题目`;
+    if (nativePaper) {
+      const expanded = nativePaper.expandedSubQuestions > 0
+        ? `原生整卷 ${nativePaper.paperCount} 题（含 ${nativePaper.expandedSubQuestions} 道复合小题，拆分为 ${questions.length} 道可作答题目）`
+        : `原生整卷共 ${questions.length} 题`;
+      const missingCount = questions.length - officialCount;
+      answerNote = `${expanded}，${officialCount} 道带官方答案`
+        + (missingCount > 0 ? `，${missingCount} 道只保存题目` : '');
+    } else if (sourceMode === 'page') {
+      answerNote = `页面提取：${answerNote}`;
+    }
     return {
       title: cxrFindTitle(extracted),
       sourceUrl: sourceInfo.sourceUrl,
@@ -301,7 +315,9 @@
       typeOrder: typeOrder.filter(type => questions.some(question => question.type === type)),
       questions,
       imageFailed: stats.failed,
-      answerNote: `${officialCount} 道题带官方答案，${questions.length - officialCount} 道题只保存题目`
+      extractionSource: sourceMode,
+      nativePaper,
+      answerNote
     };
   }
 
@@ -334,10 +350,21 @@
   async function cxrExtractExamForReview() {
     try { await prepareFontCipherDecoder(document); } catch (_) {}
     const hasQuestionIframe = pageHasQuestionIframe();
+    let extracted = emptyExtractResult();
+    let extractionSource = 'page';
+    try {
+      const nativePaper = await CxrExamNative.collectReviewPaper(document);
+      if (nativePaper && hasQuestions(nativePaper)) {
+        extracted = nativePaper;
+        extractionSource = 'native';
+      }
+    } catch (_) {}
     const navigationPending = Date.now() - (window.__xxt_navigation_started_at || 0) < 6000;
-    let extracted = (navigationPending && hasQuestionIframe)
-      ? emptyExtractResult()
-      : extractFromRoot(document);
+    if (!hasQuestions(extracted)) {
+      extracted = (navigationPending && hasQuestionIframe)
+        ? emptyExtractResult()
+        : extractFromRoot(document);
+    }
     if (!hasQuestions(extracted)) {
       if (!hasQuestionIframe) {
         await cxrSleep(800);
@@ -354,7 +381,7 @@
     if (!hasQuestions(extracted)) {
       throw new Error('题目仍在加载或尚未显示，请等页面显示完整后重试');
     }
-    return cxrBuildReviewPayload(extracted, hasQuestionIframe);
+    return cxrBuildReviewPayload(extracted, hasQuestionIframe, extractionSource);
   }
 
   function cxrInitReviewLibrary() {

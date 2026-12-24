@@ -233,6 +233,7 @@
       title: cleanLine(rawExam.title, 160) || '未命名考试',
       sourceUrl: text(rawExam.sourceUrl).substring(0, 4096),
       sourceKey: text(rawExam.sourceKey).substring(0, 4096),
+      extractionSource: rawExam.extractionSource === 'native' ? 'native' : 'page',
       addedAt,
       updatedAt,
       typeOrder: normalizeTypeOrder(rawExam.typeOrder, questions),
@@ -491,6 +492,7 @@
       title: cleanLine(payload.title, 160) || '未命名考试',
       sourceUrl: text(payload.sourceUrl).substring(0, 4096),
       sourceKey: text(payload.sourceKey).substring(0, 4096),
+      extractionSource: payload.extractionSource === 'native' ? 'native' : 'page',
       questions: incomingQuestions,
       typeOrder: normalizeTypeOrder(payload.typeOrder || typeOrder, incomingQuestions)
     };
@@ -500,6 +502,7 @@
       const oldQuestions = existing.questions.slice();
       existing.sourceUrl = incoming.sourceUrl || existing.sourceUrl;
       existing.sourceKey = incoming.sourceKey || existing.sourceKey;
+      existing.extractionSource = incoming.extractionSource;
       existing.updatedAt = now;
       existing.typeOrder = incoming.typeOrder;
       existing.questions = incoming.questions.map((question, index) => {
@@ -526,6 +529,7 @@
       title: incoming.title,
       sourceUrl: incoming.sourceUrl,
       sourceKey: incoming.sourceKey,
+      extractionSource: incoming.extractionSource,
       addedAt: now,
       updatedAt: now,
       typeOrder: incoming.typeOrder,
@@ -1680,6 +1684,7 @@
     function renderExamRow(exam) {
       const progress = getExamProgress(exam);
       const percent = progress.total ? Math.round(progress.revealed / progress.total * 100) : 0;
+      const sourceLabel = exam.extractionSource === 'native' ? '原生整卷' : '页面提取';
       const answerMeta = progress.missing
         ? `<b>${progress.official}</b> 题有官方答案 · ${progress.missing} 题仅题目`
         : `全部 <b>${progress.official}</b> 题有官方答案`;
@@ -1691,7 +1696,7 @@
             </span>
             <span class="cxr-row-copy">
               <span class="cxr-row-title">${escapeHtml(exam.title)}</span>
-              <span class="cxr-row-meta">${exam.questions.length} 题 · ${answerMeta} · 加入于 ${escapeHtml(formatTimestamp(exam.addedAt))}</span>
+              <span class="cxr-row-meta">${exam.questions.length} 题 · ${answerMeta} · ${sourceLabel} · 加入于 ${escapeHtml(formatTimestamp(exam.addedAt))}</span>
             </span>
           </button>
           <div class="cxr-row-progress" title="已核对 ${progress.revealed} / ${progress.total} 题">

@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const basePath = resolve(root, 'vendor', 'base.user.js');
 const corePath = resolve(root, 'src', 'review-core.js');
+const nativeExamPath = resolve(root, 'src', 'review-exam-native.js');
 const bridgePath = resolve(root, 'src', 'review-bridge.js');
 const outputPath = resolve(root, 'chaoxing-review.user.js');
 
@@ -21,11 +22,12 @@ async function readNormalized(path) {
 
 let base = await readNormalized(basePath);
 const core = await readNormalized(corePath);
+const nativeExam = await readNormalized(nativeExamPath);
 const bridge = await readNormalized(bridgePath);
 
 base = replaceMeta(base, 'name', '学习通题目导出-本地复习版');
 base = replaceMeta(base, 'namespace', 'local.chaoxing-review');
-base = replaceMeta(base, 'version', '1.12.0-review.9');
+base = replaceMeta(base, 'version', '1.12.0-review.10');
 base = replaceMeta(base, 'description', '在原题目导出脚本上增加本地复习库：隐藏旧导出面板，保留可拖动悬浮入口、一键加入并直达刚加入的题库，自动收录官方答案或仅题目，文件夹分层整理，无计时刷题并逐题手动核对答案。');
 base = base.replace(/^\/\/ @downloadURL .*\r?\n/m, '');
 base = base.replace(/^\/\/ @updateURL .*\r?\n/m, '');
@@ -38,6 +40,8 @@ const output = [
   base.slice(0, closingIndex),
   '',
   core.trim(),
+  '',
+  nativeExam.trim(),
   '',
   bridge.trim(),
   base.slice(closingIndex)

@@ -5499,7 +5499,8 @@ Typr["U"] = {
     const options = rawOptions.map((option, index) => {
       const rawText = typeof option === 'string' || typeof option === 'number' ? String(option)
         : String((option && (option.text ?? option.value ?? option.option ?? option.name)) || '');
-      const prefixed = rawText.match(/^\s*([A-H])\s*(?:[.、．:：]|\s+)\s*/i);
+      const labeled = option && (option.letter || option.key || option.label);
+      const prefixed = !labeled && rawText.match(/^\s*([A-H])\s*[.、．:：]\s*/i);
       const optionValue = prefixed ? rawText.slice(prefixed[0].length) : (option && option.content != null ? option.content : rawText);
       const rawOptionText = typeof optionValue === 'string' || typeof optionValue === 'number' ? String(optionValue).trim() : '';
       const content = normalizeBankRichContent(optionValue);
@@ -5508,9 +5509,16 @@ Typr["U"] = {
     }).filter(option => /^[A-H]$/.test(option.letter) && (option.text || hasRichContent(option.content)));
     const rawAnswer = hasRichContent(question.correctAnswerContent) ? question.correctAnswerContent
       : question.correctAnswer ?? question.answer ?? question.rightAnswer ?? question.correct ?? '';
-    const correctAnswerContent = stripAnswerLabel(normalizeBankRichContent(rawAnswer));
-    const answer = (richTextOnly(correctAnswerContent) || String(rawAnswer || '').trim())
+    const normalizedAnswerContent = normalizeBankRichContent(rawAnswer);
+    const strippedAnswerContent = stripAnswerLabel(normalizedAnswerContent);
+    const rawAnswerText = typeof rawAnswer === 'string' || typeof rawAnswer === 'number'
+      ? String(rawAnswer).trim()
+      : richTextOnly(normalizedAnswerContent);
+    const answer = (richTextOnly(strippedAnswerContent) || rawAnswerText)
       .replace(/^\s*(?:答案|正确答案|answer)\s*[：:：]?\s*/i, '').trim();
+    const correctAnswerContent = hasRichContent(strippedAnswerContent)
+      ? strippedAnswerContent
+      : normalizeBankRichContent(answer);
     // 解析/导入时可能带上“解析”字段，保留它方便后续 AI 审核与人工复习。
     const rawExplanation = question.explanation ?? question.analysis ?? question.parse ?? question.analyze ?? '';
     const explanation = String(rawExplanation == null ? '' : rawExplanation).trim().substring(0, 2000);
