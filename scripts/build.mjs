@@ -14,9 +14,14 @@ function replaceMeta(source, key, value) {
   return source.replace(pattern, `// @${key}${key.length >= 12 ? ' ' : ' '.repeat(13 - key.length)}${value}`);
 }
 
-let base = await readFile(basePath, 'utf8');
-const core = await readFile(corePath, 'utf8');
-const bridge = await readFile(bridgePath, 'utf8');
+async function readNormalized(path) {
+  const source = await readFile(path, 'utf8');
+  return source.replace(/\r\n?/g, '\n');
+}
+
+let base = await readNormalized(basePath);
+const core = await readNormalized(corePath);
+const bridge = await readNormalized(bridgePath);
 
 base = replaceMeta(base, 'name', '学习通题目导出-本地复习版');
 base = replaceMeta(base, 'namespace', 'local.chaoxing-review');
