@@ -5,23 +5,33 @@
   if (!core || isInIframe) return;
 
   const CXR_LIBRARY_KEY = 'cxr_review_library_v1';
+  const CXR_DOCK_POSITION_KEY = 'cxr_review_dock_position_v1';
   const CXR_REVIEW_TAB_HASH = '#cxr-review-library';
   const cxrImageDataUrlCache = new Map();
   let reviewApp = null;
 
-  function cxrIsStandaloneReviewTab() {
-    try { return location.hash === CXR_REVIEW_TAB_HASH; } catch (_) { return false; }
+  function cxrReviewTabTarget() {
+    try {
+      const hash = String(location.hash || '');
+      if (hash === CXR_REVIEW_TAB_HASH) return { standalone: true, examId: '' };
+      if (!hash.startsWith(`${CXR_REVIEW_TAB_HASH}?`)) return null;
+      const params = new URLSearchParams(hash.slice(CXR_REVIEW_TAB_HASH.length + 1));
+      return { standalone: true, examId: String(params.get('exam') || '').trim() };
+    } catch (_) {
+      return null;
+    }
   }
 
-  function cxrReviewTabUrl() {
+  function cxrReviewTabUrl(examId) {
     const url = new URL('/', location.href);
-    url.hash = CXR_REVIEW_TAB_HASH;
+    const id = String(examId || '').trim();
+    url.hash = id ? `${CXR_REVIEW_TAB_HASH}?exam=${encodeURIComponent(id)}` : CXR_REVIEW_TAB_HASH;
     return url.href;
   }
 
-  function cxrOpenReviewTab() {
+  function cxrOpenReviewTab(examId) {
     try {
-      return !!window.open(cxrReviewTabUrl(), '_blank');
+      return !!window.open(cxrReviewTabUrl(examId), '_blank');
     } catch (_) {
       return false;
     }
@@ -44,25 +54,25 @@
     if (document.body) document.body.style.setProperty('display', 'none', 'important');
   }
 
-  function cxrReadLibraryRaw() {
+  function cxrReadStorageRaw(key) {
     try {
       if (typeof GM_getValue === 'function') {
-        const value = GM_getValue(CXR_LIBRARY_KEY, '');
+        const value = GM_getValue(key, '');
         if (!value || typeof value.then !== 'function') {
           if (value) return value;
         }
       }
     } catch (_) {}
-    try { return localStorage.getItem(CXR_LIBRARY_KEY) || ''; } catch (_) { return ''; }
+    try { return localStorage.getItem(key) || ''; } catch (_) { return ''; }
   }
 
-  function cxrWriteLibraryRaw(serialized) {
+  function cxrWriteStorageRaw(key, serialized) {
     const value = typeof serialized === 'string' ? serialized : JSON.stringify(serialized);
     let gmWritten = false;
     let gmError = null;
     try {
       if (typeof GM_setValue === 'function') {
-        const result = GM_setValue(CXR_LIBRARY_KEY, value);
+        const result = GM_setValue(key, value);
         if (!result || typeof result.then !== 'function') gmWritten = true;
         else gmError = new Error('脚本管理器使用了异步存储接口');
       }
@@ -71,13 +81,21 @@
     }
     if (!gmWritten) {
       try {
-        localStorage.setItem(CXR_LIBRARY_KEY, value);
+        localStorage.setItem(key, value);
         gmWritten = true;
       } catch (error) {
         throw new Error((gmError && gmError.message) || (error && error.message) || '本地存储空间不足');
       }
     }
     return true;
+  }
+
+  function cxrReadLibraryRaw() {
+    return cxrReadStorageRaw(CXR_LIBRARY_KEY);
+  }
+
+  function cxrWriteLibraryRaw(serialized) {
+    return cxrWriteStorageRaw(CXR_LIBRARY_KEY, serialized);
   }
 
   function cxrFindTitle(extracted) {
@@ -329,12 +347,15 @@
 
   function cxrInitReviewLibrary() {
     if (reviewApp) return;
-    const standalone = cxrIsStandaloneReviewTab();
+    const reviewTarget = cxrReviewTabTarget();
+    const standalone = !!reviewTarget;
     if (standalone) cxrPrepareStandaloneReviewDocument();
     const settings = {
       storageRead: cxrReadLibraryRaw,
       storageWrite: cxrWriteLibraryRaw,
-      extractExam: cxrExtractExamForReview
+      extractExam: cxrExtractExamForReview,
+      dockStorageRead: () => cxrReadStorageRaw(CXR_DOCK_POSITION_KEY),
+      dockStorageWrite: serialized => cxrWriteStorageRaw(CXR_DOCK_POSITION_KEY, serialized)
     };
     if (standalone) {
       settings.standalone = true;
@@ -343,7 +364,10 @@
       settings.openLibraryTab = cxrOpenReviewTab;
     }
     reviewApp = core.createReviewApp(settings);
-    if (standalone) reviewApp.openLibrary();
+    if (standalone) {
+      if (reviewTarget.examId) reviewApp.openExam(reviewTarget.examId);
+      else reviewApp.openLibrary();
+    }
   }
 
   withDocumentBody(cxrInitReviewLibrary);
