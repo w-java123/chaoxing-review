@@ -2,9 +2,9 @@
 // @name         学习通题目导出-本地复习版
 // @namespace    local.chaoxing-review
 // @license      GPL-3.0
-// @version      1.12.0-review.6
+// @version      1.12.0-review.7
 // @run-at       document-start
-// @description  在原题目导出脚本上增加本地复习库：考试页面一键加入，自动收录官方答案或仅题目，文件夹分层整理，无计时刷题并逐题手动核对答案。
+// @description  在原题目导出脚本上增加本地复习库：可拖动悬浮入口、一键加入并直达最新题库，自动收录官方答案或仅题目，文件夹分层整理，无计时刷题并逐题手动核对答案。
 // @author       suyu
 // @icon         http://pan-yz.chaoxing.com/favicon.ico
 // @match        *://*.chaoxing.com/*
@@ -16548,6 +16548,19 @@ Typr["U"] = {
     return (library.exams || []).find(exam => exam.id === examId) || null;
   }
 
+  function latestAddedExam(library) {
+    let latest = null;
+    for (const exam of library.exams || []) {
+      if (!latest
+        || exam.addedAt > latest.addedAt
+        || (exam.addedAt === latest.addedAt && exam.updatedAt > latest.updatedAt)
+        || (exam.addedAt === latest.addedAt && exam.updatedAt === latest.updatedAt && exam.id.localeCompare(latest.id) > 0)) {
+        latest = exam;
+      }
+    }
+    return latest;
+  }
+
   function normalizeComparableText(value) {
     return text(value).replace(/\u00a0/g, ' ').replace(/\s+/g, '').toLocaleLowerCase();
   }
@@ -16694,8 +16707,31 @@ Typr["U"] = {
       flex-direction: column;
       align-items: flex-end;
       gap: 8px;
+      width: max-content;
+      max-width: calc(100vw - 16px);
       pointer-events: auto;
+      user-select: none;
+      touch-action: none;
     }
+    .cxr-dock.is-dragging .cxr-dock-btn { transition: none; transform: none; box-shadow: 0 12px 30px rgba(31, 51, 91, .24); }
+    .cxr-dock-grip {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      min-height: 22px;
+      padding: 0 9px;
+      border: 1px solid rgba(37, 99, 235, .15);
+      border-radius: 999px;
+      background: rgba(255, 255, 255, .9);
+      color: #70809a;
+      font-size: 11px;
+      font-weight: 650;
+      box-shadow: 0 5px 14px rgba(31, 51, 91, .1);
+      cursor: grab;
+      backdrop-filter: blur(8px);
+    }
+    .cxr-dock.is-dragging .cxr-dock-grip { cursor: grabbing; }
+    .cxr-dock-grip svg { width: 13px; height: 13px; }
     .cxr-dock-btn {
       display: inline-flex;
       align-items: center;
@@ -16716,6 +16752,8 @@ Typr["U"] = {
     .cxr-dock-btn svg { width: 16px; height: 16px; flex: 0 0 auto; }
     .cxr-dock-btn.cxr-dock-add { background: #2563eb; border-color: #2563eb; color: #fff; }
     .cxr-dock-btn.cxr-dock-add:hover:not(:disabled) { background: #1d4ed8; }
+    .cxr-dock-btn.cxr-dock-latest { border-color: rgba(47, 103, 246, .28); color: #2457d8; }
+    .cxr-dock-btn.cxr-dock-latest:hover:not(:disabled) { background: #edf3ff; }
     :host(.cxr-standalone) .cxr-dock { display: none; }
     .cxr-overlay {
       position: fixed;
@@ -17258,6 +17296,8 @@ Typr["U"] = {
       standalone: false,
       openLibraryTab: null,
       closeLibraryTab: null,
+      dockStorageRead: () => '',
+      dockStorageWrite: () => true,
       ...userOptions
     };
     let library = createEmptyLibrary();
@@ -17272,6 +17312,9 @@ Typr["U"] = {
     let saveTimer = null;
     let currentDialog = null;
     let scrollFrame = 0;
+    let lastAddedExamId = '';
+    let dockPosition = null;
+    let suppressDockClick = false;
 
     const previousHost = doc.getElementById('cxr-review-root');
     if (previousHost) previousHost.remove();
@@ -17282,10 +17325,18 @@ Typr["U"] = {
     const shadow = host.attachShadow({ mode: 'open' });
     shadow.innerHTML = `
       <style>${APP_CSS}</style>
-      <div class="cxr-dock" role="group" aria-label="复习库快捷操作">
+      <div class="cxr-dock" role="group" aria-label="复习库快捷操作（可拖动）">
+        <div class="cxr-dock-grip" data-cxr-dock-grip title="按住拖动位置" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="currentColor"><circle cx="8" cy="6" r="1.7"/><circle cx="16" cy="6" r="1.7"/><circle cx="8" cy="12" r="1.7"/><circle cx="16" cy="12" r="1.7"/><circle cx="8" cy="18" r="1.7"/><circle cx="16" cy="18" r="1.7"/></svg>
+          <span>拖动</span>
+        </div>
         <button type="button" class="cxr-dock-btn cxr-dock-add" data-cxr-action="add-exam">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
           <span data-cxr-add-label>加入复习库</span>
+        </button>
+        <button type="button" class="cxr-dock-btn cxr-dock-latest" data-cxr-action="open-latest-exam" title="还没有加入过考试" disabled>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7.5A2.5 2.5 0 0 1 5.5 5H10l2 2h6.5A2.5 2.5 0 0 1 21 9.5v8A2.5 2.5 0 0 1 18.5 20h-13A2.5 2.5 0 0 1 3 17.5z"/><path d="M9 13h6M12.5 10.5 15 13l-2.5 2.5"/></svg>
+          <span>打开本次最新加入的题库</span>
         </button>
         <button type="button" class="cxr-dock-btn" data-cxr-action="open-library" title="在新标签页打开复习库">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7.5A2.5 2.5 0 0 1 5.5 5H10l2 2h6.5A2.5 2.5 0 0 1 21 9.5v8A2.5 2.5 0 0 1 18.5 20h-13A2.5 2.5 0 0 1 3 17.5z"/></svg>
@@ -17301,14 +17352,135 @@ Typr["U"] = {
     const dock = shadow.querySelector('.cxr-dock');
     const dockAdd = shadow.querySelector('.cxr-dock-add');
     const dockAddLabel = shadow.querySelector('[data-cxr-add-label]');
+    const dockLatest = shadow.querySelector('.cxr-dock-latest');
     const stage = shadow.querySelector('.cxr-stage');
     const toastLayer = shadow.querySelector('.cxr-toasts');
     const dialogLayer = shadow.querySelector('.cxr-dialog-layer');
+    const win = doc.defaultView || global;
+
+    function dockLatestExam() {
+      return (lastAddedExamId && getExam(library, lastAddedExamId)) || latestAddedExam(library);
+    }
 
     function renderDock() {
       if (!dock || !dockAdd || !dockAddLabel) return;
       dockAdd.disabled = addBusy;
       dockAddLabel.textContent = addBusy ? '正在保存…' : '加入复习库';
+      if (dockLatest) {
+        const latest = dockLatestExam();
+        dockLatest.disabled = addBusy || !latest;
+        dockLatest.title = addBusy ? '正在保存本次加入的考试…' : (latest ? `在新标签页打开：${latest.title}` : '还没有加入过考试');
+      }
+    }
+
+    function clampDockPosition(left, top) {
+      const width = dock ? dock.offsetWidth : 0;
+      const height = dock ? dock.offsetHeight : 0;
+      const viewportWidth = Number(win && win.innerWidth) || (doc.documentElement && doc.documentElement.clientWidth) || 0;
+      const viewportHeight = Number(win && win.innerHeight) || (doc.documentElement && doc.documentElement.clientHeight) || 0;
+      const margin = 8;
+      const maxLeft = Math.max(margin, viewportWidth - width - margin);
+      const maxTop = Math.max(margin, viewportHeight - height - margin);
+      const safeLeft = Number.isFinite(Number(left)) ? Number(left) : margin;
+      const safeTop = Number.isFinite(Number(top)) ? Number(top) : margin;
+      return {
+        left: Math.round(Math.min(Math.max(margin, safeLeft), maxLeft)),
+        top: Math.round(Math.min(Math.max(margin, safeTop), maxTop))
+      };
+    }
+
+    function applyDockPosition(position) {
+      if (!dock) return;
+      if (!position) {
+        dockPosition = null;
+        dock.style.left = '';
+        dock.style.top = '';
+        dock.style.right = '';
+        dock.style.bottom = '';
+        return;
+      }
+      const clamped = clampDockPosition(position.left, position.top);
+      dockPosition = clamped;
+      dock.style.left = `${clamped.left}px`;
+      dock.style.top = `${clamped.top}px`;
+      dock.style.right = 'auto';
+      dock.style.bottom = 'auto';
+    }
+
+    function restoreDockPosition() {
+      try {
+        const raw = options.dockStorageRead();
+        if (!raw) return;
+        const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+        if (!parsed || !Number.isFinite(Number(parsed.left)) || !Number.isFinite(Number(parsed.top))) return;
+        applyDockPosition({ left: Number(parsed.left), top: Number(parsed.top) });
+      } catch (_) {}
+    }
+
+    function persistDockPosition() {
+      if (!dockPosition || typeof options.dockStorageWrite !== 'function') return;
+      try { options.dockStorageWrite(JSON.stringify(dockPosition)); } catch (_) {}
+    }
+
+    function handleViewportResize() {
+      if (!dock || !dock.isConnected || !dockPosition) return;
+      applyDockPosition(dockPosition);
+    }
+
+    function bindDockDrag() {
+      if (!dock) return;
+      let drag = null;
+      const onPointerMove = event => {
+        if (!drag || event.pointerId !== drag.pointerId) return;
+        const dx = event.clientX - drag.startX;
+        const dy = event.clientY - drag.startY;
+        if (!drag.moved) {
+          if (Math.hypot(dx, dy) < 5) return;
+          drag.moved = true;
+          dock.classList.add('is-dragging');
+          try { dock.setPointerCapture(event.pointerId); } catch (_) {}
+        }
+        event.preventDefault();
+        applyDockPosition({ left: drag.startLeft + dx, top: drag.startTop + dy });
+      };
+      const finishDrag = event => {
+        if (!drag || (event && event.pointerId !== drag.pointerId)) return;
+        const active = drag;
+        drag = null;
+        win.removeEventListener('pointermove', onPointerMove, true);
+        win.removeEventListener('pointerup', finishDrag, true);
+        win.removeEventListener('pointercancel', finishDrag, true);
+        dock.classList.remove('is-dragging');
+        try {
+          if (dock.hasPointerCapture && dock.hasPointerCapture(active.pointerId)) dock.releasePointerCapture(active.pointerId);
+        } catch (_) {}
+        if (!active.moved) return;
+        suppressDockClick = true;
+        setTimeout(() => { suppressDockClick = false; }, 0);
+        persistDockPosition();
+      };
+      dock.addEventListener('pointerdown', event => {
+        if (event.pointerType === 'mouse' && event.button !== 0) return;
+        if (drag) finishDrag();
+        const rect = dock.getBoundingClientRect();
+        drag = {
+          pointerId: event.pointerId,
+          startX: event.clientX,
+          startY: event.clientY,
+          startLeft: rect.left,
+          startTop: rect.top,
+          moved: false
+        };
+        win.addEventListener('pointermove', onPointerMove, true);
+        win.addEventListener('pointerup', finishDrag, true);
+        win.addEventListener('pointercancel', finishDrag, true);
+      });
+      dock.addEventListener('click', event => {
+        if (!suppressDockClick) return;
+        suppressDockClick = false;
+        event.preventDefault();
+        event.stopPropagation();
+      }, true);
     }
 
     function toast(message, type = 'info', duration = 3200) {
@@ -17877,6 +18049,7 @@ Typr["U"] = {
         }, { now: options.now(), makeId: options.makeId });
         library = result.library;
         if (!saveNow()) return;
+        lastAddedExamId = result.exam.id;
         const folderLabel = folderPathLabel(library, result.exam.folderId);
         let message = result.isNew
           ? `已加入复习库：${folderLabel} / ${result.exam.title}`
@@ -17898,6 +18071,22 @@ Typr["U"] = {
       if (action === 'dialog-cancel') { closeDialog(null); return; }
       if (action === 'dialog-ok') { submitDialog(); return; }
       if (action === 'add-exam') { await addCurrentExam(); return; }
+      if (action === 'open-latest-exam') {
+        loadLibrary();
+        renderDock();
+        const latest = dockLatestExam();
+        if (!latest) {
+          toast('复习库里还没有考试，请先点击“加入复习库”', 'warning', 4200);
+          return;
+        }
+        if (typeof options.openLibraryTab === 'function') {
+          const opened = options.openLibraryTab(latest.id);
+          if (opened === false) toast('未能打开新标签页，请允许此站点打开弹出窗口后重试', 'warning', 4800);
+          return;
+        }
+        openExam(latest.id);
+        return;
+      }
       if (action === 'open-library') {
         if (typeof options.openLibraryTab === 'function') {
           const opened = options.openLibraryTab();
@@ -18151,8 +18340,31 @@ Typr["U"] = {
 
     loadLibrary();
     renderDock();
+    restoreDockPosition();
+    bindDockDrag();
+    if (win && typeof win.addEventListener === 'function') win.addEventListener('resize', handleViewportResize);
+
+    function openExam(examId) {
+      loadLibrary();
+      const exam = getExam(library, examId);
+      if (!exam) {
+        currentFolderId = ROOT_ID;
+        currentExamId = '';
+        view = 'library';
+        render();
+        toast('找不到要打开的考试，已回到复习库', 'warning', 4200);
+        return false;
+      }
+      currentFolderId = exam.folderId;
+      currentExamId = exam.id;
+      currentQuestionIndex = 0;
+      view = 'practice';
+      render();
+      return true;
+    }
 
     return {
+      openExam,
       openLibrary() {
         loadLibrary();
         currentFolderId = ROOT_ID;
@@ -18168,6 +18380,7 @@ Typr["U"] = {
       },
       destroy() {
         if (saveTimer) saveNow();
+        if (win && typeof win.removeEventListener === 'function') win.removeEventListener('resize', handleViewportResize);
         host.remove();
       },
       getState() {
@@ -18209,6 +18422,7 @@ Typr["U"] = {
     addOrUpdateExam,
     listFolderContents,
     getExam,
+    latestAddedExam,
     isChoiceType,
     answerToLetters,
     responseLetters,
@@ -18233,23 +18447,33 @@ Typr["U"] = {
   if (!core || isInIframe) return;
 
   const CXR_LIBRARY_KEY = 'cxr_review_library_v1';
+  const CXR_DOCK_POSITION_KEY = 'cxr_review_dock_position_v1';
   const CXR_REVIEW_TAB_HASH = '#cxr-review-library';
   const cxrImageDataUrlCache = new Map();
   let reviewApp = null;
 
-  function cxrIsStandaloneReviewTab() {
-    try { return location.hash === CXR_REVIEW_TAB_HASH; } catch (_) { return false; }
+  function cxrReviewTabTarget() {
+    try {
+      const hash = String(location.hash || '');
+      if (hash === CXR_REVIEW_TAB_HASH) return { standalone: true, examId: '' };
+      if (!hash.startsWith(`${CXR_REVIEW_TAB_HASH}?`)) return null;
+      const params = new URLSearchParams(hash.slice(CXR_REVIEW_TAB_HASH.length + 1));
+      return { standalone: true, examId: String(params.get('exam') || '').trim() };
+    } catch (_) {
+      return null;
+    }
   }
 
-  function cxrReviewTabUrl() {
+  function cxrReviewTabUrl(examId) {
     const url = new URL('/', location.href);
-    url.hash = CXR_REVIEW_TAB_HASH;
+    const id = String(examId || '').trim();
+    url.hash = id ? `${CXR_REVIEW_TAB_HASH}?exam=${encodeURIComponent(id)}` : CXR_REVIEW_TAB_HASH;
     return url.href;
   }
 
-  function cxrOpenReviewTab() {
+  function cxrOpenReviewTab(examId) {
     try {
-      return !!window.open(cxrReviewTabUrl(), '_blank');
+      return !!window.open(cxrReviewTabUrl(examId), '_blank');
     } catch (_) {
       return false;
     }
@@ -18272,25 +18496,25 @@ Typr["U"] = {
     if (document.body) document.body.style.setProperty('display', 'none', 'important');
   }
 
-  function cxrReadLibraryRaw() {
+  function cxrReadStorageRaw(key) {
     try {
       if (typeof GM_getValue === 'function') {
-        const value = GM_getValue(CXR_LIBRARY_KEY, '');
+        const value = GM_getValue(key, '');
         if (!value || typeof value.then !== 'function') {
           if (value) return value;
         }
       }
     } catch (_) {}
-    try { return localStorage.getItem(CXR_LIBRARY_KEY) || ''; } catch (_) { return ''; }
+    try { return localStorage.getItem(key) || ''; } catch (_) { return ''; }
   }
 
-  function cxrWriteLibraryRaw(serialized) {
+  function cxrWriteStorageRaw(key, serialized) {
     const value = typeof serialized === 'string' ? serialized : JSON.stringify(serialized);
     let gmWritten = false;
     let gmError = null;
     try {
       if (typeof GM_setValue === 'function') {
-        const result = GM_setValue(CXR_LIBRARY_KEY, value);
+        const result = GM_setValue(key, value);
         if (!result || typeof result.then !== 'function') gmWritten = true;
         else gmError = new Error('脚本管理器使用了异步存储接口');
       }
@@ -18299,13 +18523,21 @@ Typr["U"] = {
     }
     if (!gmWritten) {
       try {
-        localStorage.setItem(CXR_LIBRARY_KEY, value);
+        localStorage.setItem(key, value);
         gmWritten = true;
       } catch (error) {
         throw new Error((gmError && gmError.message) || (error && error.message) || '本地存储空间不足');
       }
     }
     return true;
+  }
+
+  function cxrReadLibraryRaw() {
+    return cxrReadStorageRaw(CXR_LIBRARY_KEY);
+  }
+
+  function cxrWriteLibraryRaw(serialized) {
+    return cxrWriteStorageRaw(CXR_LIBRARY_KEY, serialized);
   }
 
   function cxrFindTitle(extracted) {
@@ -18557,12 +18789,15 @@ Typr["U"] = {
 
   function cxrInitReviewLibrary() {
     if (reviewApp) return;
-    const standalone = cxrIsStandaloneReviewTab();
+    const reviewTarget = cxrReviewTabTarget();
+    const standalone = !!reviewTarget;
     if (standalone) cxrPrepareStandaloneReviewDocument();
     const settings = {
       storageRead: cxrReadLibraryRaw,
       storageWrite: cxrWriteLibraryRaw,
-      extractExam: cxrExtractExamForReview
+      extractExam: cxrExtractExamForReview,
+      dockStorageRead: () => cxrReadStorageRaw(CXR_DOCK_POSITION_KEY),
+      dockStorageWrite: serialized => cxrWriteStorageRaw(CXR_DOCK_POSITION_KEY, serialized)
     };
     if (standalone) {
       settings.standalone = true;
@@ -18571,7 +18806,10 @@ Typr["U"] = {
       settings.openLibraryTab = cxrOpenReviewTab;
     }
     reviewApp = core.createReviewApp(settings);
-    if (standalone) reviewApp.openLibrary();
+    if (standalone) {
+      if (reviewTarget.examId) reviewApp.openExam(reviewTarget.examId);
+      else reviewApp.openLibrary();
+    }
   }
 
   withDocumentBody(cxrInitReviewLibrary);
