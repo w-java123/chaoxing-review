@@ -468,6 +468,15 @@
     return false;
   }
 
+  function isMetaOnlyQuestionStem(stem) {
+    const value = cleanLine(stem);
+    return !value || /^[（(【\[]?(?:单选题|多选题|单项选择题|多项选择题|填空题|判断题|简答题|论述题|问答题|选择题|计算题|案例分析题|名词解释题|编程题|程序设计题|配伍题|配比选择题|连线题|匹配题|排序题|完形填空题)(?:\s*[,，]\s*\d+(?:\.\d+)?\s*分)?[）)】\]]?$/.test(value);
+  }
+
+  function questionOptionSignature(question) {
+    return (question.options || []).map(option => `${option.letter}:${option.text}`).join('|');
+  }
+
   function addOrUpdateExam(library, payload, options = {}) {
     if (!payload || typeof payload !== 'object') throw new Error('没有可保存的考试数据');
     const now = Number.isFinite(Number(options.now)) ? Number(options.now) : Date.now();
@@ -488,14 +497,24 @@
     const existing = (library.exams || []).find(exam => sameExamPayload(exam, incoming));
     if (existing) {
       const oldPractice = new Map(existing.questions.map(question => [question.id, cloneJson(question.practice)]));
+      const oldQuestions = existing.questions.slice();
       existing.sourceUrl = incoming.sourceUrl || existing.sourceUrl;
       existing.sourceKey = incoming.sourceKey || existing.sourceKey;
       existing.updatedAt = now;
       existing.typeOrder = incoming.typeOrder;
-      existing.questions = incoming.questions.map(question => ({
-        ...question,
-        practice: oldPractice.get(question.id) || question.practice
-      }));
+      existing.questions = incoming.questions.map((question, index) => {
+        let practice = oldPractice.get(question.id);
+        const previous = oldQuestions[index];
+        if (!practice && previous && isMetaOnlyQuestionStem(previous.stem)
+          && previous.type === question.type
+          && questionOptionSignature(previous) === questionOptionSignature(question)) {
+          practice = cloneJson(previous.practice || {});
+        }
+        return {
+          ...question,
+          practice: practice || question.practice
+        };
+      });
       return { library, exam: existing, isNew: false };
     }
     const targetFolderId = folderExists(library, payload.folderId)
