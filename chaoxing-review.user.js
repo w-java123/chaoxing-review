@@ -2,7 +2,7 @@
 // @name         学习通题目导出-本地复习版
 // @namespace    local.chaoxing-review
 // @license      GPL-3.0
-// @version      1.13.0
+// @version      1.13.1
 // @run-at       document-start
 // @description  在原题目导出脚本上增加本地复习库：隐藏旧导出面板，保留可拖动悬浮入口、一键加入并直达刚加入的题库，自动收录官方答案或仅题目，文件夹分层整理，无计时刷题并逐题手动核对答案。
 // @homepageURL  https://github.com/w-java123/chaoxing-review
@@ -17045,6 +17045,8 @@ Typr["U"] = {
     .cxr-top-title { min-width: 0; text-align: center; }
     .cxr-top-title strong { display: inline-block; max-width: min(55vw, 720px); overflow: hidden; font-size: 17px; vertical-align: middle; text-overflow: ellipsis; white-space: nowrap; }
     .cxr-top-title span { display: inline-block; margin-left: 10px; padding: 3px 8px; border: 1px solid rgba(255, 255, 255, .22); border-radius: 999px; color: #cbd8ff; font-size: 11px; font-weight: 650; vertical-align: middle; }
+    .cxr-top-title .cxr-top-source.is-native { border-color: rgba(120, 232, 190, .46); background: rgba(45, 178, 130, .24); color: #d8fff0; }
+    .cxr-top-title .cxr-top-source.is-page { border-color: rgba(255, 213, 132, .48); background: rgba(225, 148, 26, .24); color: #ffe8b5; }
     .cxr-practice-layout {
       --cxr-left-width: 252px;
       --cxr-right-width: 308px;
@@ -17110,6 +17112,9 @@ Typr["U"] = {
     .cxr-practice-stat { display: flex; align-items: baseline; justify-content: space-between; padding: 11px 0; border-bottom: 1px solid #e7ecf4; }
     .cxr-practice-stat span { color: #7a889f; font-size: 13px; }
     .cxr-practice-stat strong { color: #263a5e; font-size: 17px; }
+    .cxr-practice-stat strong.cxr-source-value { font-size: 14px; font-weight: 750; }
+    .cxr-practice-stat strong.cxr-source-value.is-native { color: #147a58; }
+    .cxr-practice-stat strong.cxr-source-value.is-page { color: #94620a; }
     .cxr-left-note { margin-top: 22px; padding: 12px 13px; border-left: 3px solid #7da0fb; border-radius: 0 8px 8px 0; background: #edf3ff; color: #60718d; font-size: 12px; line-height: 1.75; }
     .cxr-practice-main { grid-column: 2; position: relative; overflow: auto; padding: 26px clamp(24px, 4vw, 64px) 80px; background: #fff; scroll-behavior: smooth; }
     .cxr-practice-main-inner { max-width: 940px; margin: 0 auto; }
@@ -17259,9 +17264,12 @@ Typr["U"] = {
       .cxr-practice-layout.is-right-collapsed,
       .cxr-practice-layout.is-left-collapsed.is-right-collapsed { grid-template-columns: 1fr; }
       .cxr-practice-left, .cxr-practice-side { display: none; }
+      .cxr-practice-main { grid-column: 1; }
       .cxr-side-handle { display: none; }
       .cxr-practice-top { grid-template-columns: auto 1fr auto; padding: 0 10px; }
-      .cxr-top-title span { display: none; }
+      .cxr-top-title span.cxr-top-mode { display: none; }
+      .cxr-top-title span.cxr-top-source { display: inline-block; margin-left: 6px; padding: 2px 7px; }
+      .cxr-top-title strong { max-width: min(32vw, 720px); }
       .cxr-lib-summary { display: none; }
       .cxr-row-actions .cxr-link-btn { padding: 0 6px; }
     }
@@ -17883,6 +17891,12 @@ Typr["U"] = {
       const exam = getExam(library, currentExamId);
       if (!exam) return renderLibraryMarkup();
       const progress = getExamProgress(exam);
+      const sourceIsNative = exam.extractionSource === 'native';
+      const sourceLabel = sourceIsNative ? '原生整卷' : '页面提取';
+      const sourceClass = sourceIsNative ? 'is-native' : 'is-page';
+      const sourceTitle = sourceIsNative
+        ? '题目来源：学习通考试作答页原生整卷接口'
+        : '题目来源：学习通考试页面内容提取（原生接口未返回可用题目时自动回退）';
       const originalExamUrl = safeExternalUrl(exam.sourceUrl);
       const originalExamLink = originalExamUrl
         ? `<a class="cxr-top-original" href="${escapeHtml(originalExamUrl)}" target="_blank" rel="noopener noreferrer" title="在新标签页打开原学习通考试页面">返回原考试 ↗</a>`
@@ -17909,7 +17923,7 @@ Typr["U"] = {
               <button type="button" class="cxr-top-back" data-cxr-action="back-to-library">← 返回复习库</button>
               ${originalExamLink}
             </div>
-            <div class="cxr-top-title"><strong>${escapeHtml(exam.title)}</strong><span>复习模式</span></div>
+            <div class="cxr-top-title"><strong>${escapeHtml(exam.title)}</strong><span class="cxr-top-mode">复习模式</span><span class="cxr-top-source ${sourceClass}" title="${escapeHtml(sourceTitle)}">来源：${sourceLabel}</span></div>
             <div class="cxr-top-right">
               <button type="button" class="cxr-top-end" data-cxr-action="end-review">结束复习</button>
             </div>
@@ -17922,6 +17936,7 @@ Typr["U"] = {
                 <div>复习模式<small>不计时，不会提交到学习通</small></div>
               </div>
               <div class="cxr-practice-stats">
+                <div class="cxr-practice-stat"><span>题目来源</span><strong class="cxr-source-value ${sourceClass}" title="${escapeHtml(sourceTitle)}">${sourceLabel}</strong></div>
                 <div class="cxr-practice-stat"><span>题目总数</span><strong>${progress.total}</strong></div>
                 <div class="cxr-practice-stat"><span>有官方答案</span><strong>${progress.official}</strong></div>
                 <div class="cxr-practice-stat"><span>已作答</span><strong data-cxr-counter="answered">${progress.answered}</strong></div>

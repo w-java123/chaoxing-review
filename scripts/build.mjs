@@ -8,7 +8,7 @@ const corePath = resolve(root, 'src', 'review-core.js');
 const nativeExamPath = resolve(root, 'src', 'review-exam-native.js');
 const bridgePath = resolve(root, 'src', 'review-bridge.js');
 const outputPath = resolve(root, 'chaoxing-review.user.js');
-const VERSION = '1.13.0';
+const VERSION = '1.13.1';
 const PUBLIC_REPO_URL = 'https://github.com/w-java123/chaoxing-review';
 const SCRIPT_RAW_URL = 'https://raw.githubusercontent.com/w-java123/chaoxing-review/master/chaoxing-review.user.js';
 
