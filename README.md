@@ -5,9 +5,13 @@
 ## 安装
 
 1. 在浏览器中安装 Tampermonkey（篡改猴）。
-2. 打开 Tampermonkey 管理面板，新建脚本，将本仓库根目录的 `chaoxing-review.user.js` 全部内容粘贴进去并保存；也可以把该文件拖入管理面板安装。
+2. 点击脚本安装地址：[GitHub 直接安装](https://raw.githubusercontent.com/w-java123/chaoxing-review/master/chaoxing-review.user.js)。如果已装过旧版，Tampermonkey 会提示更新，确认覆盖原脚本即可。
 3. 如果已经启用了同作者的原始导出脚本，停用或删除原脚本，只保留本脚本，避免页面出现两套面板和重复启动。
 4. 刷新学习通页面，只会显示右下角可拖动的复习库快捷组件，包含「加入复习库」「打开刚加入的题库」「打开复习库」三个按钮；原导出脚本的大面板和弹窗会被隐藏。
+
+脚本元数据已包含 `@downloadURL` 和 `@updateURL`，指向 GitHub 仓库中的发布文件。以后有新版本时，在 Tampermonkey 管理面板点击「检查更新」或单条脚本的「更新」即可升级，无需重新手动粘贴代码。
+
+源码仓库：[github.com/w-java123/chaoxing-review](https://github.com/w-java123/chaoxing-review)
 
 ## 使用
 

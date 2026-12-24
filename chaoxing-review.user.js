@@ -2,10 +2,14 @@
 // @name         学习通题目导出-本地复习版
 // @namespace    local.chaoxing-review
 // @license      GPL-3.0
-// @version      1.12.0-review.10
+// @version      1.13.0
 // @run-at       document-start
 // @description  在原题目导出脚本上增加本地复习库：隐藏旧导出面板，保留可拖动悬浮入口、一键加入并直达刚加入的题库，自动收录官方答案或仅题目，文件夹分层整理，无计时刷题并逐题手动核对答案。
-// @author       suyu
+// @homepageURL  https://github.com/w-java123/chaoxing-review
+// @supportURL   https://github.com/w-java123/chaoxing-review/issues
+// @downloadURL  https://raw.githubusercontent.com/w-java123/chaoxing-review/master/chaoxing-review.user.js
+// @updateURL    https://raw.githubusercontent.com/w-java123/chaoxing-review/master/chaoxing-review.user.js
+// @author       suyu, w-java123
 // @icon         http://pan-yz.chaoxing.com/favicon.ico
 // @match        *://*.chaoxing.com/*
 // @match        *://*.edu.cn/*
