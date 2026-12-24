@@ -32,7 +32,6 @@ if (closingIndex < 0) throw new Error('基础脚本末尾结构不符合预期�
 const output = [
   base.slice(0, closingIndex),
   '',
-  '  // ==================== 本地复习库（在基础脚本之后注入） ====================',
   core.trim(),
   '',
   bridge.trim(),

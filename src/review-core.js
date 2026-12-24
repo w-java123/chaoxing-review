@@ -224,7 +224,7 @@
     const updatedAt = Number.isFinite(Number(rawExam.updatedAt)) ? Number(rawExam.updatedAt) : addedAt;
     return {
       id,
-      folderId: ROOT_ID,
+      folderId: cleanLine(rawExam.folderId, 100) || ROOT_ID,
       title: cleanLine(rawExam.title, 160) || '未命名考试',
       sourceUrl: text(rawExam.sourceUrl).substring(0, 4096),
       sourceKey: text(rawExam.sourceKey).substring(0, 4096),
@@ -1316,7 +1316,7 @@
         const focusTarget = dialogLayer.querySelector('[data-dialog-input], [data-cxr-action="dialog-ok"]');
         if (focusTarget) {
           setTimeout(() => {
-            try { focusTarget.focus(); if (focusTarget.select) focusTarget.select(); } catch (_) { /* ignore */ }
+            try { focusTarget.focus(); if (focusTarget.select) focusTarget.select(); } catch (_) {}
           }, 0);
         }
       });
@@ -1460,7 +1460,7 @@
           <header class="cxr-lib-header">
             <div class="cxr-lib-brand">
               <span class="cxr-lib-logo"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H12v17H6.5A2.5 2.5 0 0 1 4 17.5z"/><path d="M20 5.5A2.5 2.5 0 0 0 17.5 3H12v17h5.5a2.5 2.5 0 0 0 2.5-2.5z"/></svg></span>
-              <div><strong>复习库</strong><small>本地保存 · 永久保留到手动删除</small></div>
+              <div><strong>复习库</strong><small>本地保存 · 不自动清理，只由你手动删除</small></div>
             </div>
             <div class="cxr-lib-tools">
               <label class="cxr-default-picker" title="新考试加入复习库时默认放到这里">
@@ -1483,7 +1483,7 @@
                   <h3>${currentFolderId === ROOT_ID ? '总文件夹还是空的' : '这个文件夹还是空的'}</h3>
                   <p>${currentFolderId === ROOT_ID
                     ? `先新建 Linux操作系统 等文件夹来整理考试；在考试页面点击“加入复习库”，新考试默认会放进“${escapeHtml(defaultLabel)}”。`
-                    : '可以在考试页面点击“加入复习库”，这本书会进入默认文件夹；也可以回到题库，把已有考试移动到这里。'}</p>
+                    : '可以在考试页面点击“加入复习库”，新考试会进入默认文件夹；也可以回到题库，把已有考试移动到这里。'}</p>
                   <button type="button" class="cxr-btn cxr-btn-primary" data-cxr-action="new-folder">＋ 在当前文件夹新建子文件夹</button>
                 </div>` : rows}
             </div>
@@ -1634,6 +1634,7 @@
                 <div class="cxr-practice-stat"><span>已作答</span><strong data-cxr-counter="answered">${progress.answered}</strong></div>
                 <div class="cxr-practice-stat"><span>已核对</span><strong data-cxr-counter="revealed">${progress.revealed}</strong></div>
                 <div class="cxr-practice-stat"><span>核对正确</span><strong data-cxr-counter="correct">${progress.correct}</strong></div>
+                <div class="cxr-practice-stat"><span>核对错误</span><strong data-cxr-counter="wrong">${progress.wrong}</strong></div>
               </div>
               <div class="cxr-left-note">所有答案和解析默认隐藏。完成当前题后，点击“查看本题答案”，只会打开这一题；下一题仍然隐藏。</div>
             </aside>
@@ -1672,7 +1673,11 @@
       const oldScroll = preserveScroll && oldMain ? oldMain.scrollTop : 0;
       stage.innerHTML = renderPracticeMarkup();
       const main = shadow.querySelector('.cxr-practice-main');
-      if (main) main.scrollTop = preserveScroll ? oldScroll : 0;
+      if (main) {
+        main.style.scrollBehavior = 'auto';
+        main.scrollTop = preserveScroll ? oldScroll : 0;
+        main.style.scrollBehavior = '';
+      }
     }
 
     function render() {

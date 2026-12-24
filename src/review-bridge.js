@@ -16,7 +16,7 @@
           if (value) return value;
         }
       }
-    } catch (_) { /* 回退 localStorage */ }
+    } catch (_) {}
     try { return localStorage.getItem(CXR_LIBRARY_KEY) || ''; } catch (_) { return ''; }
   }
 
@@ -68,14 +68,12 @@
       const url = new URL(href, location.href);
       url.hash = '';
       href = url.href;
-    } catch (_) { /* 保留原值 */ }
+    } catch (_) {}
     return { sourceUrl: href, sourceKey: href };
   }
 
   function cxrDeclaredOfficialAnswer(rawQuestion) {
     if (!rawQuestion) return false;
-    // 原脚本在页面没有标准答案时，可能把“我的答案”临时塞进 correctAnswer。
-    // 这些派生值只能用于错题统计，不能当成官方正确答案带进复习库。
     if (rawQuestion.correctAnswerSource === 'full-score' || rawQuestion.correctAnswerSource === 'my-answer-editable') {
       return false;
     }
@@ -104,7 +102,7 @@
           const mime = asset.type === 'jpg' ? 'image/jpeg' : `image/${asset.type}`;
           return cxrBytesToDataUrl(asset.data, mime);
         }
-      } catch (_) { /* 回退脚本管理器跨域请求 */ }
+      } catch (_) {}
 
       if (typeof GM_xmlhttpRequest !== 'function') return '';
       return await new Promise(resolve => {
@@ -158,7 +156,7 @@
       if (!dataUrl) {
         let resolved = part.url || '';
         if (resolved && !/^data:image\//i.test(resolved)) {
-          try { resolved = new URL(resolved, baseUrl || location.href).href; } catch (_) { /* 保持原值 */ }
+          try { resolved = new URL(resolved, baseUrl || location.href).href; } catch (_) {}
         }
         dataUrl = await cxrLoadImageDataUrl(resolved);
       }
@@ -268,7 +266,7 @@
   }
 
   async function cxrExtractExamForReview() {
-    try { await prepareFontCipherDecoder(document); } catch (_) { /* 字体解密失败时继续按原脚本回退流程提取 */ }
+    try { await prepareFontCipherDecoder(document); } catch (_) {}
     const hasQuestionIframe = pageHasQuestionIframe();
     const navigationPending = Date.now() - (window.__xxt_navigation_started_at || 0) < 6000;
     let extracted = (navigationPending && hasQuestionIframe)
