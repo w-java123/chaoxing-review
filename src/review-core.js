@@ -1337,7 +1337,7 @@
         </button>
         <button type="button" class="cxr-dock-btn cxr-dock-latest" data-cxr-action="open-latest-exam" title="还没有加入过考试" disabled>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7.5A2.5 2.5 0 0 1 5.5 5H10l2 2h6.5A2.5 2.5 0 0 1 21 9.5v8A2.5 2.5 0 0 1 18.5 20h-13A2.5 2.5 0 0 1 3 17.5z"/><path d="M9 13h6M12.5 10.5 15 13l-2.5 2.5"/></svg>
-          <span>打开本次最新加入的题库</span>
+          <span>打开刚加入的题库</span>
         </button>
         <button type="button" class="cxr-dock-btn" data-cxr-action="open-library" title="在新标签页打开复习库">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7.5A2.5 2.5 0 0 1 5.5 5H10l2 2h6.5A2.5 2.5 0 0 1 21 9.5v8A2.5 2.5 0 0 1 18.5 20h-13A2.5 2.5 0 0 1 3 17.5z"/></svg>

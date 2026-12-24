@@ -4,6 +4,18 @@
   const core = globalThis.CxrReviewCore;
   if (!core || isInIframe) return;
 
+  function cxrHideLegacyExportUi() {
+    try {
+      if (document.getElementById('cxr-hide-legacy-export-ui')) return;
+      const style = document.createElement('style');
+      style.id = 'cxr-hide-legacy-export-ui';
+      style.textContent = '.xxt-own-ui { display: none !important; }';
+      (document.head || document.documentElement).appendChild(style);
+    } catch (_) {}
+  }
+
+  cxrHideLegacyExportUi();
+
   const CXR_LIBRARY_KEY = 'cxr_review_library_v1';
   const CXR_DOCK_POSITION_KEY = 'cxr_review_dock_position_v1';
   const CXR_REVIEW_TAB_HASH = '#cxr-review-library';
