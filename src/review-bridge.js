@@ -5,8 +5,44 @@
   if (!core || isInIframe) return;
 
   const CXR_LIBRARY_KEY = 'cxr_review_library_v1';
+  const CXR_REVIEW_TAB_HASH = '#cxr-review-library';
   const cxrImageDataUrlCache = new Map();
   let reviewApp = null;
+
+  function cxrIsStandaloneReviewTab() {
+    try { return location.hash === CXR_REVIEW_TAB_HASH; } catch (_) { return false; }
+  }
+
+  function cxrReviewTabUrl() {
+    const url = new URL('/', location.href);
+    url.hash = CXR_REVIEW_TAB_HASH;
+    return url.href;
+  }
+
+  function cxrOpenReviewTab() {
+    try {
+      return !!window.open(cxrReviewTabUrl(), '_blank');
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function cxrCloseReviewTab() {
+    try { window.close(); } catch (_) {}
+    try {
+      if (!window.closed) location.replace(location.pathname + location.search);
+    } catch (_) {}
+  }
+
+  function cxrPrepareStandaloneReviewDocument() {
+    try { document.title = '复习库'; } catch (_) {}
+    const root = document.documentElement;
+    if (root) {
+      root.style.setProperty('background', '#f3f6fb', 'important');
+      root.style.setProperty('overflow', 'hidden', 'important');
+    }
+    if (document.body) document.body.style.setProperty('display', 'none', 'important');
+  }
 
   function cxrReadLibraryRaw() {
     try {
@@ -293,11 +329,21 @@
 
   function cxrInitReviewLibrary() {
     if (reviewApp) return;
-    reviewApp = core.createReviewApp({
+    const standalone = cxrIsStandaloneReviewTab();
+    if (standalone) cxrPrepareStandaloneReviewDocument();
+    const settings = {
       storageRead: cxrReadLibraryRaw,
       storageWrite: cxrWriteLibraryRaw,
       extractExam: cxrExtractExamForReview
-    });
+    };
+    if (standalone) {
+      settings.standalone = true;
+      settings.closeLibraryTab = cxrCloseReviewTab;
+    } else {
+      settings.openLibraryTab = cxrOpenReviewTab;
+    }
+    reviewApp = core.createReviewApp(settings);
+    if (standalone) reviewApp.openLibrary();
   }
 
   withDocumentBody(cxrInitReviewLibrary);

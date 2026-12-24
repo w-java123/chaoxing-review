@@ -2,7 +2,7 @@
 // @name         学习通题目导出-本地复习版
 // @namespace    local.chaoxing-review
 // @license      GPL-3.0
-// @version      1.12.0-review.3
+// @version      1.12.0-review.4
 // @run-at       document-start
 // @description  在原题目导出脚本上增加本地复习库：考试页面一键加入，自动收录官方答案或仅题目，文件夹分层整理，无计时刷题并逐题手动核对答案。
 // @author       suyu
@@ -16675,6 +16675,7 @@ Typr["U"] = {
     .cxr-dock-btn svg { width: 16px; height: 16px; flex: 0 0 auto; }
     .cxr-dock-btn.cxr-dock-add { background: #2563eb; border-color: #2563eb; color: #fff; }
     .cxr-dock-btn.cxr-dock-add:hover:not(:disabled) { background: #1d4ed8; }
+    :host(.cxr-standalone) .cxr-dock { display: none; }
     .cxr-overlay {
       position: fixed;
       inset: 0;
@@ -17181,6 +17182,9 @@ Typr["U"] = {
       now: () => Date.now(),
       makeId: defaultId,
       confirmDelete: null,
+      standalone: false,
+      openLibraryTab: null,
+      closeLibraryTab: null,
       ...userOptions
     };
     let library = createEmptyLibrary();
@@ -17199,6 +17203,7 @@ Typr["U"] = {
     const host = doc.createElement('div');
     host.id = 'cxr-review-root';
     host.setAttribute('data-cxr-review-root', '1');
+    if (options.standalone) host.classList.add('cxr-standalone');
     const shadow = host.attachShadow({ mode: 'open' });
     shadow.innerHTML = `
       <style>${APP_CSS}</style>
@@ -17207,7 +17212,7 @@ Typr["U"] = {
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
           <span data-cxr-add-label>加入复习库</span>
         </button>
-        <button type="button" class="cxr-dock-btn" data-cxr-action="open-library">
+        <button type="button" class="cxr-dock-btn" data-cxr-action="open-library" title="在新标签页打开复习库">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7.5A2.5 2.5 0 0 1 5.5 5H10l2 2h6.5A2.5 2.5 0 0 1 21 9.5v8A2.5 2.5 0 0 1 18.5 20h-13A2.5 2.5 0 0 1 3 17.5z"/></svg>
           <span>打开复习库</span>
         </button>
@@ -17454,7 +17459,7 @@ Typr["U"] = {
                 <select data-cxr-role="default-folder" aria-label="新考试默认加入文件夹">${folderOptionsHtml(library, library.defaultFolderId)}</select>
               </label>
               <button type="button" class="cxr-btn cxr-btn-primary" data-cxr-action="new-folder">＋ 新建文件夹</button>
-              <button type="button" class="cxr-btn" data-cxr-action="close-overlay">关闭</button>
+              <button type="button" class="cxr-btn" data-cxr-action="close-overlay">${options.standalone ? '关闭标签页' : '关闭'}</button>
             </div>
           </header>
           <div class="cxr-lib-nav">
@@ -17805,6 +17810,11 @@ Typr["U"] = {
       if (action === 'dialog-ok') { submitDialog(); return; }
       if (action === 'add-exam') { await addCurrentExam(); return; }
       if (action === 'open-library') {
+        if (typeof options.openLibraryTab === 'function') {
+          const opened = options.openLibraryTab();
+          if (opened === false) toast('未能打开新标签页，请允许此站点打开弹出窗口后重试', 'warning', 4800);
+          return;
+        }
         loadLibrary();
         currentFolderId = ROOT_ID;
         currentExamId = '';
@@ -17814,6 +17824,10 @@ Typr["U"] = {
       }
       if (action === 'close-overlay') {
         if (saveTimer) saveNow();
+        if (typeof options.closeLibraryTab === 'function') {
+          options.closeLibraryTab();
+          return;
+        }
         view = 'idle';
         currentExamId = '';
         render();
@@ -18120,8 +18134,44 @@ Typr["U"] = {
   if (!core || isInIframe) return;
 
   const CXR_LIBRARY_KEY = 'cxr_review_library_v1';
+  const CXR_REVIEW_TAB_HASH = '#cxr-review-library';
   const cxrImageDataUrlCache = new Map();
   let reviewApp = null;
+
+  function cxrIsStandaloneReviewTab() {
+    try { return location.hash === CXR_REVIEW_TAB_HASH; } catch (_) { return false; }
+  }
+
+  function cxrReviewTabUrl() {
+    const url = new URL('/', location.href);
+    url.hash = CXR_REVIEW_TAB_HASH;
+    return url.href;
+  }
+
+  function cxrOpenReviewTab() {
+    try {
+      return !!window.open(cxrReviewTabUrl(), '_blank');
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function cxrCloseReviewTab() {
+    try { window.close(); } catch (_) {}
+    try {
+      if (!window.closed) location.replace(location.pathname + location.search);
+    } catch (_) {}
+  }
+
+  function cxrPrepareStandaloneReviewDocument() {
+    try { document.title = '复习库'; } catch (_) {}
+    const root = document.documentElement;
+    if (root) {
+      root.style.setProperty('background', '#f3f6fb', 'important');
+      root.style.setProperty('overflow', 'hidden', 'important');
+    }
+    if (document.body) document.body.style.setProperty('display', 'none', 'important');
+  }
 
   function cxrReadLibraryRaw() {
     try {
@@ -18408,11 +18458,21 @@ Typr["U"] = {
 
   function cxrInitReviewLibrary() {
     if (reviewApp) return;
-    reviewApp = core.createReviewApp({
+    const standalone = cxrIsStandaloneReviewTab();
+    if (standalone) cxrPrepareStandaloneReviewDocument();
+    const settings = {
       storageRead: cxrReadLibraryRaw,
       storageWrite: cxrWriteLibraryRaw,
       extractExam: cxrExtractExamForReview
-    });
+    };
+    if (standalone) {
+      settings.standalone = true;
+      settings.closeLibraryTab = cxrCloseReviewTab;
+    } else {
+      settings.openLibraryTab = cxrOpenReviewTab;
+    }
+    reviewApp = core.createReviewApp(settings);
+    if (standalone) reviewApp.openLibrary();
   }
 
   withDocumentBody(cxrInitReviewLibrary);
