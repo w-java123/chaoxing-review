@@ -2,9 +2,9 @@
 // @name         学习通题目导出-本地复习版
 // @namespace    local.chaoxing-review
 // @license      GPL-3.0
-// @version      1.15.0
+// @version      1.16.0
 // @run-at       document-start
-// @description  学习通考试与作业复习：保留本地复习库，并可生成只含题目内容、默认空白作答的离线原页，按 Ctrl+S 保存为 HTML 与同名资源文件夹。
+// @description  学习通考试与作业复习：保留本地复习库；按 Ctrl+S 把当前作业/考试保存为空白离线复习页（只含题目内容、默认未作答），按复习库文件夹自动归档，在复习库点条目直接打开复习。
 // @homepageURL  https://github.com/w-java123/chaoxing-review
 // @supportURL   https://github.com/w-java123/chaoxing-review/issues
 // @downloadURL  https://raw.githubusercontent.com/w-java123/chaoxing-review/master/chaoxing-review.user.js
@@ -16246,12 +16246,35 @@ Typr["U"] = {
     return normalized;
   }
 
+  function normalizeOfflinePageMeta(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    const savedAt = Number(raw.savedAt);
+    if (!Number.isFinite(savedAt) || savedAt <= 0) return null;
+    const updatedAt = Number.isFinite(Number(raw.updatedAt)) ? Number(raw.updatedAt) : savedAt;
+    const questionCount = Number.isFinite(Number(raw.questionCount)) ? Math.max(0, Math.floor(Number(raw.questionCount))) : 0;
+    const bytes = Number.isFinite(Number(raw.bytes)) ? Math.max(0, Math.floor(Number(raw.bytes))) : 0;
+    return {
+      savedAt,
+      updatedAt,
+      questionCount,
+      bytes,
+      hasSidebar: raw.hasSidebar !== false
+    };
+  }
+
+  function examQuestionCount(exam) {
+    const questions = exam && Array.isArray(exam.questions) ? exam.questions.length : 0;
+    const offlineCount = exam && exam.offlinePage ? Number(exam.offlinePage.questionCount) || 0 : 0;
+    return Math.max(questions, offlineCount);
+  }
+
   function normalizeExam(rawExam, usedExamIds) {
     if (!rawExam || typeof rawExam !== 'object') return null;
     const usedQuestionIds = new Map();
     const rawQuestions = Array.isArray(rawExam.questions) ? rawExam.questions : [];
     const questions = rawQuestions.map(question => normalizeExamQuestion(question, usedQuestionIds)).filter(Boolean);
-    if (!questions.length) return null;
+    const offlinePage = normalizeOfflinePageMeta(rawExam.offlinePage);
+    if (!questions.length && !offlinePage) return null;
     let id = cleanLine(rawExam.id, 100);
     if (!id || usedExamIds.has(id)) id = defaultId('exam');
     usedExamIds.add(id);
@@ -16266,6 +16289,7 @@ Typr["U"] = {
       extractionSource: normalizeExtractionSource(rawExam.extractionSource),
       addedAt,
       updatedAt,
+      offlinePage,
       typeOrder: normalizeTypeOrder(rawExam.typeOrder, questions),
       questions
     };
@@ -16448,7 +16472,7 @@ Typr["U"] = {
       directFolders,
       totalFolders: Math.max(0, ids.size - 1),
       totalExams: exams.length,
-      totalQuestions: exams.reduce((sum, exam) => sum + exam.questions.length, 0)
+      totalQuestions: exams.reduce((sum, exam) => sum + examQuestionCount(exam), 0)
     };
   }
 
@@ -16564,6 +16588,51 @@ Typr["U"] = {
       updatedAt: now,
       typeOrder: incoming.typeOrder,
       questions: incoming.questions
+    };
+    library.exams.push(exam);
+    return { library, exam, isNew: true };
+  }
+
+  function upsertOfflineExam(library, payload, options = {}) {
+    if (!payload || typeof payload !== 'object') throw new Error('没有可保存的复习页数据');
+    const now = Number.isFinite(Number(options.now)) ? Number(options.now) : Date.now();
+    const makeId = typeof options.makeId === 'function' ? options.makeId : defaultId;
+    const offlinePage = normalizeOfflinePageMeta({ ...payload.offlinePage, savedAt: now, updatedAt: now });
+    if (!offlinePage) throw new Error('缺少离线复习页信息');
+    const title = cleanLine(payload.title, 160) || '未命名考试';
+    const sourceUrl = text(payload.sourceUrl).substring(0, 4096);
+    const sourceKey = text(payload.sourceKey || payload.sourceUrl).substring(0, 4096);
+    const exams = library.exams || [];
+    let existing = exams.find(exam =>
+      (sourceKey && exam.sourceKey && exam.sourceKey === sourceKey)
+      || (sourceUrl && exam.sourceUrl && exam.sourceUrl === sourceUrl)
+    );
+    if (!existing) {
+      existing = exams.find(exam => exam.title === title);
+    }
+    if (existing) {
+      existing.sourceUrl = sourceUrl || existing.sourceUrl;
+      existing.sourceKey = sourceKey || existing.sourceKey;
+      existing.extractionSource = normalizeExtractionSource(payload.extractionSource || existing.extractionSource);
+      existing.offlinePage = offlinePage;
+      existing.updatedAt = now;
+      return { library, exam: existing, isNew: false };
+    }
+    const targetFolderId = folderExists(library, payload.folderId)
+      ? payload.folderId
+      : (folderExists(library, library.defaultFolderId) ? library.defaultFolderId : ROOT_ID);
+    const exam = {
+      id: makeId('exam'),
+      folderId: targetFolderId,
+      title,
+      sourceUrl,
+      sourceKey,
+      extractionSource: normalizeExtractionSource(payload.extractionSource),
+      addedAt: now,
+      updatedAt: now,
+      offlinePage,
+      typeOrder: [],
+      questions: []
     };
     library.exams.push(exam);
     return { library, exam, isNew: true };
@@ -16993,6 +17062,21 @@ Typr["U"] = {
     .cxr-row-meta { display: block; overflow: hidden; margin-top: 4px; color: #7a889f; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
     .cxr-row-meta b { color: #2f67f6; font-weight: 700; }
     .cxr-row-progress { width: 142px; flex: 0 0 auto; padding: 0 8px; }
+    .cxr-row-offline { display: flex; align-items: center; justify-content: flex-end; width: 142px; flex: 0 0 auto; padding: 0 8px; }
+    .cxr-offline-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 5px 10px;
+      border: 1px solid #cde0ff;
+      border-radius: 99px;
+      background: #eef5ff;
+      color: #2463d8;
+      font-size: 12px;
+      font-weight: 700;
+      white-space: nowrap;
+    }
+    .cxr-offline-pill::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: #2f67f6; }
     .cxr-progress-text { display: flex; align-items: center; justify-content: space-between; color: #7a889f; font-size: 11px; }
     .cxr-progress-text strong { color: #30486f; font-size: 12px; }
     .cxr-progress-track { height: 6px; margin-top: 6px; overflow: hidden; border-radius: 99px; background: #e8eef7; }
@@ -17274,6 +17358,7 @@ Typr["U"] = {
     @media (max-width: 1080px) {
       .cxr-practice-layout { --cxr-left-width: 215px; --cxr-right-width: 250px; }
       .cxr-row-progress { display: none; }
+      .cxr-row-offline { display: none; }
       .cxr-lib-header { align-items: flex-start; padding: 12px 18px; }
       .cxr-lib-tools { gap: 7px; }
       .cxr-default-picker span { display: none; }
@@ -17358,7 +17443,11 @@ Typr["U"] = {
       storageRead: () => '',
       storageWrite: () => true,
       extractExam: null,
-      prepareOfflinePage: null,
+      buildOfflinePage: null,
+      writeOfflinePage: null,
+      readOfflinePage: null,
+      deleteOfflinePage: null,
+      sourceInfo: null,
       now: () => Date.now(),
       makeId: defaultId,
       confirmDelete: null,
@@ -17400,7 +17489,7 @@ Typr["U"] = {
           <svg viewBox="0 0 24 24" fill="currentColor"><circle cx="8" cy="6" r="1.7"/><circle cx="16" cy="6" r="1.7"/><circle cx="8" cy="12" r="1.7"/><circle cx="16" cy="12" r="1.7"/><circle cx="8" cy="18" r="1.7"/><circle cx="16" cy="18" r="1.7"/></svg>
           <span>拖动</span>
         </div>
-        <button type="button" class="cxr-dock-btn cxr-dock-offline" data-cxr-action="save-offline-exam" title="把当前页整理成空白复习页，再按 Ctrl+S 保存为 HTML">
+        <button type="button" class="cxr-dock-btn cxr-dock-offline" data-cxr-action="save-offline-exam" title="把当前页保存成空白离线复习页（按 Ctrl+S 也可以），自动存进复习库的文件夹">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v11m-4-4 4 4 4-4M5 19h14"/></svg>
           <span data-cxr-offline-label>保存复习页</span>
         </button>
@@ -17441,7 +17530,7 @@ Typr["U"] = {
     function renderDock() {
       if (!dock || !dockAdd || !dockAddLabel) return;
       if (dockOffline) dockOffline.disabled = offlineBusy;
-      if (dockOfflineLabel) dockOfflineLabel.textContent = offlineBusy ? '正在整理…' : '保存复习页';
+      if (dockOfflineLabel) dockOfflineLabel.textContent = offlineBusy ? '正在保存…' : '保存复习页';
       dockAdd.disabled = addBusy;
       dockAddLabel.textContent = addBusy ? '正在保存…' : '加入复习库';
       if (dockLatest) {
@@ -17736,6 +17825,30 @@ Typr["U"] = {
       const percent = progress.total ? Math.round(progress.revealed / progress.total * 100) : 0;
       const sourceMeta = extractionSourceMeta(exam.extractionSource, exam.sourceUrl);
       const sourceLabel = sourceMeta.label;
+      const offline = exam.offlinePage;
+      const questionCount = examQuestionCount(exam);
+      if (offline) {
+        const savedLabel = formatTimestamp(offline.savedAt);
+        return `
+        <div class="cxr-row cxr-row-exam cxr-row-has-offline">
+          <button type="button" class="cxr-row-main" data-cxr-action="open-offline-exam" data-exam-id="${escapeHtml(exam.id)}">
+            <span class="cxr-row-icon cxr-exam-icon">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M7 3.5h10a2 2 0 0 1 2 2v13a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-13a2 2 0 0 1 2-2Z"/><path d="M8.5 9h7M8.5 13h7M8.5 17h4.5"/></svg>
+            </span>
+            <span class="cxr-row-copy">
+              <span class="cxr-row-title">${escapeHtml(exam.title)}</span>
+              <span class="cxr-row-meta">${questionCount} 题 · 离线复习页 · ${sourceLabel} · 保存于 ${escapeHtml(savedLabel)}${offline.bytes ? ` · ${Math.max(1, Math.round(offline.bytes / 1024))} KB` : ''}</span>
+            </span>
+          </button>
+          <div class="cxr-row-offline"><span class="cxr-offline-pill">离线 HTML</span></div>
+          <div class="cxr-row-actions">
+            <button type="button" class="cxr-link-btn cxr-link-primary" data-cxr-action="open-offline-exam" data-exam-id="${escapeHtml(exam.id)}">打开复习页</button>
+            <button type="button" class="cxr-link-btn" data-cxr-action="move-exam" data-exam-id="${escapeHtml(exam.id)}">移动</button>
+            <button type="button" class="cxr-link-btn" data-cxr-action="rename-exam" data-exam-id="${escapeHtml(exam.id)}">改名</button>
+            <button type="button" class="cxr-link-btn cxr-link-danger" data-cxr-action="delete-exam" data-exam-id="${escapeHtml(exam.id)}">删除</button>
+          </div>
+        </div>`;
+      }
       const answerMeta = progress.missing
         ? `<b>${progress.official}</b> 题有官方答案 · ${progress.missing} 题仅题目`
         : `全部 <b>${progress.official}</b> 题有官方答案`;
@@ -17747,7 +17860,7 @@ Typr["U"] = {
             </span>
             <span class="cxr-row-copy">
               <span class="cxr-row-title">${escapeHtml(exam.title)}</span>
-              <span class="cxr-row-meta">${exam.questions.length} 题 · ${answerMeta} · ${sourceLabel} · 加入于 ${escapeHtml(formatTimestamp(exam.addedAt))}</span>
+              <span class="cxr-row-meta">${questionCount} 题 · ${answerMeta} · ${sourceLabel} · 加入于 ${escapeHtml(formatTimestamp(exam.addedAt))}</span>
             </span>
           </button>
           <div class="cxr-row-progress" title="已核对 ${progress.revealed} / ${progress.total} 题">
@@ -17766,7 +17879,7 @@ Typr["U"] = {
     function renderLibraryMarkup() {
       const contents = listFolderContents(library, currentFolderId);
       const stats = folderStats(library, currentFolderId);
-      const totalQuestions = library.exams.reduce((sum, exam) => sum + exam.questions.length, 0);
+      const totalQuestions = library.exams.reduce((sum, exam) => sum + examQuestionCount(exam), 0);
       const rows = [
         ...contents.folders.map(renderFolderRow),
         ...contents.exams.map(renderExamRow)
@@ -17800,8 +17913,8 @@ Typr["U"] = {
                   <span class="cxr-empty-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M3 7.5A2.5 2.5 0 0 1 5.5 5H10l2 2h6.5A2.5 2.5 0 0 1 21 9.5v8A2.5 2.5 0 0 1 18.5 20h-13A2.5 2.5 0 0 1 3 17.5z"/></svg></span>
                   <h3>${currentFolderId === ROOT_ID ? '总文件夹还是空的' : '这个文件夹还是空的'}</h3>
                   <p>${currentFolderId === ROOT_ID
-                    ? `先新建 Linux操作系统 等文件夹来整理考试；在考试页面点击“加入复习库”，新考试默认会放进“${escapeHtml(defaultLabel)}”。`
-                    : '可以在考试页面点击“加入复习库”，新考试会进入默认文件夹；也可以回到题库，把已有考试移动到这里。'}</p>
+                    ? `先新建 Linux操作系统 等文件夹来整理考试；在考试页面按 Ctrl+S（或点“保存复习页”）后，新复习页默认会放进“${escapeHtml(defaultLabel)}”文件夹。`
+                    : '可以在考试页面按 Ctrl+S（或点“保存复习页”）保存离线复习页，新复习页会进入默认文件夹；也可以回到复习库，把已有考试移动到这里。'}</p>
                   <button type="button" class="cxr-btn cxr-btn-primary" data-cxr-action="new-folder">＋ 在当前文件夹新建子文件夹</button>
                 </div>` : rows}
             </div>
@@ -18160,30 +18273,138 @@ Typr["U"] = {
       }
     }
 
+    function currentSourceInfo() {
+      try {
+        if (typeof options.sourceInfo === 'function') {
+          const info = options.sourceInfo() || {};
+          if (info && (info.sourceUrl || info.sourceKey)) return info;
+        }
+      } catch (_) {}
+      try {
+        const href = String(doc.location && doc.location.href || '').split('#')[0];
+        return { sourceUrl: href, sourceKey: href, extractionSource: 'page' };
+      } catch (_) {
+        return { sourceUrl: '', sourceKey: '', extractionSource: 'page' };
+      }
+    }
+
+    async function saveOfflinePage() {
+      if (offlineBusy) return null;
+      if (typeof options.buildOfflinePage !== 'function' || typeof options.writeOfflinePage !== 'function') {
+        toast('当前脚本没有接入离线复习页功能', 'error');
+        return null;
+      }
+      offlineBusy = true;
+      refreshDock();
+      try {
+        const built = await options.buildOfflinePage();
+        if (!built || !built.html) throw new Error('没有生成离线复习页');
+        loadLibrary();
+        const now = options.now();
+        const sourceInfo = currentSourceInfo();
+        const meta = {
+          savedAt: now,
+          updatedAt: now,
+          questionCount: Number(built.questionCount) || 0,
+          hasSidebar: built.hasSidebar !== false,
+          bytes: Number(built.bytes) || String(built.html).length
+        };
+        const result = upsertOfflineExam(library, {
+          title: built.title,
+          sourceUrl: sourceInfo.sourceUrl || '',
+          sourceKey: sourceInfo.sourceKey || sourceInfo.sourceUrl || '',
+          extractionSource: sourceInfo.extractionSource || 'page',
+          offlinePage: meta
+        }, { now, makeId: options.makeId });
+        await options.writeOfflinePage(result.exam.id, built.html, meta);
+        if (!saveNow()) {
+          try {
+            if (typeof options.deleteOfflinePage === 'function') await options.deleteOfflinePage(result.exam.id);
+          } catch (_) {}
+          loadLibrary();
+          if (view === 'library') render();
+          return null;
+        }
+        lastAddedExamId = result.exam.id;
+        if (view === 'library') render();
+        const folderLabel = folderPathLabel(library, result.exam.folderId);
+        let message = `已保存到复习库：${folderLabel} / ${result.exam.title}，到复习库点开即可复习`;
+        const failedAssets = Number(built.failedAssets || 0);
+        if (failedAssets > 0) message += `（${failedAssets} 个外部资源未能内嵌，已保留原链接）`;
+        toast(message, 'success', 5200);
+        return { id: result.exam.id, title: result.exam.title, folderLabel };
+      } catch (error) {
+        loadLibrary();
+        if (view === 'library') render();
+        toast(`保存复习页失败：${error && error.message ? error.message : error}`, 'error', 5600);
+        return null;
+      } finally {
+        offlineBusy = false;
+        refreshDock();
+      }
+    }
+
+    async function openStoredOfflineHtml(exam, opts = {}) {
+      if (!exam) return false;
+      if (typeof options.readOfflinePage !== 'function') {
+        toast('当前脚本没有接入离线复习页存储', 'error');
+        return false;
+      }
+      const replaceCurrent = !!opts.replace && !!options.standalone;
+      let pendingWindow = null;
+      if (!replaceCurrent) {
+        try { pendingWindow = win.open('about:blank', '_blank'); } catch (_) {}
+        if (!pendingWindow) {
+          toast('未能打开新标签页，请允许此站点打开弹出窗口后重试', 'warning', 4800);
+          return false;
+        }
+        try {
+          if (pendingWindow.document) {
+            pendingWindow.document.title = '正在打开复习页…';
+            pendingWindow.document.body.textContent = '正在打开复习页…';
+          }
+        } catch (_) {}
+      }
+      try {
+        const html = await options.readOfflinePage(exam.id);
+        if (!html) {
+          try { if (pendingWindow && typeof pendingWindow.close === 'function') pendingWindow.close(); } catch (_) {}
+          toast(`找不到“${exam.title}”的离线 HTML，请回到原考试页重新按 Ctrl+S 保存复习页`, 'warning', 5600);
+          return false;
+        }
+        const BlobCtor = win.Blob || (typeof Blob !== 'undefined' ? Blob : null);
+        const URLApi = (win && win.URL) || (typeof URL !== 'undefined' ? URL : null);
+        if (!BlobCtor || !URLApi || typeof URLApi.createObjectURL !== 'function') {
+          throw new Error('当前浏览器不支持打开本地离线复习页');
+        }
+        const blob = new BlobCtor([html], { type: 'text/html;charset=utf-8' });
+        const blobUrl = URLApi.createObjectURL(blob);
+        if (replaceCurrent) {
+          win.location.replace(blobUrl);
+          return true;
+        }
+        try {
+          pendingWindow.location.href = blobUrl;
+        } catch (_) {
+          try { win.open(blobUrl, '_blank'); } catch (_) {}
+        }
+        setTimeout(() => {
+          try { URLApi.revokeObjectURL(blobUrl); } catch (_) {}
+        }, 120000);
+        return true;
+      } catch (error) {
+        try { if (pendingWindow && typeof pendingWindow.close === 'function') pendingWindow.close(); } catch (_) {}
+        toast(`打开离线复习页失败：${error && error.message ? error.message : error}`, 'error', 5400);
+        return false;
+      }
+    }
+
     async function handleAction(action, target) {
       if (!action) return;
       if (action === 'dialog-cancel') { closeDialog(null); return; }
       if (action === 'dialog-ok') { submitDialog(); return; }
       if (action === 'save-offline-exam') {
-        if (offlineBusy) return;
-        if (typeof options.prepareOfflinePage !== 'function') {
-          toast('当前脚本没有接入离线复习页功能', 'error');
-          return;
-        }
-        offlineBusy = true;
-        refreshDock();
-        let error = null;
-        try {
-          // 整理成功后当前页已经被替换成空白复习页并显示按 Ctrl+S 的提示，不需要再弹 toast。
-          options.prepareOfflinePage();
-        } catch (err) {
-          error = err;
-        }
-        offlineBusy = false;
-        if (error) {
-          refreshDock();
-          toast(`无法整理复习页：${error && error.message ? error.message : error}`, 'error', 5400);
-        }
+        await saveOfflinePage();
         return;
       }
       if (action === 'add-exam') { await addCurrentExam(); return; }
@@ -18272,9 +18493,14 @@ Typr["U"] = {
         } catch (error) { toast(error.message, 'warning'); }
         return;
       }
-      if (action === 'open-exam') {
+      if (action === 'open-exam' || action === 'open-offline-exam') {
         const exam = getExam(library, target.dataset.examId);
         if (!exam) return;
+        if (exam.offlinePage) {
+          void openStoredOfflineHtml(exam, { replace: false });
+          return;
+        }
+        if (action === 'open-offline-exam') return;
         currentFolderId = exam.folderId;
         currentExamId = exam.id;
         currentQuestionIndex = 0;
@@ -18300,19 +18526,43 @@ Typr["U"] = {
         if (title === null) return;
         try {
           renameExam(library, exam.id, title, options.now());
-          if (saveNow()) { render(); toast('考试已重命名', 'success'); }
+          if (saveNow()) {
+            if (exam.offlinePage && typeof options.readOfflinePage === 'function' && typeof options.writeOfflinePage === 'function') {
+              try {
+                const oldHtml = await options.readOfflinePage(exam.id);
+                if (oldHtml) {
+                  const nextHtml = oldHtml.replace(/<title>[\s\S]*?<\/title>/i, `<title>${escapeHtml(exam.title)}</title>`);
+                  if (nextHtml !== oldHtml) {
+                    await options.writeOfflinePage(exam.id, nextHtml, {
+                      savedAt: exam.offlinePage.savedAt,
+                      bytes: exam.offlinePage.bytes
+                    });
+                  }
+                }
+              } catch (_) {}
+            }
+            render();
+            toast('考试已重命名', 'success');
+          }
         } catch (error) { toast(error.message, 'warning'); }
         return;
       }
       if (action === 'delete-exam') {
         const exam = getExam(library, target.dataset.examId);
         if (!exam) return;
-        const progress = getExamProgress(exam);
-        const confirmed = await confirmAction('删除考试', `确定手动删除“${exam.title}”吗？\n这场考试有 ${progress.total} 道题，题库和刷题记录会一起删除，且不可恢复。`, '确认删除');
+        const questionCount = examQuestionCount(exam);
+        const suffix = exam.offlinePage ? '离线复习页、题库和刷题记录会一起删除' : '题库和刷题记录会一起删除';
+        const confirmed = await confirmAction('删除考试', `确定手动删除“${exam.title}”吗？\n这场考试有 ${questionCount} 道题，${suffix}，且不可恢复。`, '确认删除');
         if (!confirmed) return;
         try {
           deleteExam(library, exam.id);
-          if (saveNow()) { render(); toast('考试已删除', 'success'); }
+          if (saveNow()) {
+            if (typeof options.deleteOfflinePage === 'function') {
+              try { await options.deleteOfflinePage(exam.id); } catch (_) {}
+            }
+            if (view === 'library') render();
+            toast('考试已删除', 'success');
+          }
         } catch (error) { toast(error.message, 'warning'); }
         return;
       }
@@ -18459,6 +18709,18 @@ Typr["U"] = {
     restoreDockPosition();
     bindDockDrag();
     if (win && typeof win.addEventListener === 'function') win.addEventListener('resize', handleViewportResize);
+    function refreshLibraryFromStorage() {
+      if (view !== 'library' || currentDialog || saveTimer || offlineBusy) return;
+      loadLibrary();
+      if (!folderExists(library, currentFolderId)) currentFolderId = ROOT_ID;
+      render();
+    }
+    if (win && typeof win.addEventListener === 'function') win.addEventListener('focus', refreshLibraryFromStorage);
+    if (doc && typeof doc.addEventListener === 'function') {
+      doc.addEventListener('visibilitychange', () => {
+        if (doc.visibilityState === 'visible') refreshLibraryFromStorage();
+      });
+    }
 
     function openExam(examId) {
       loadLibrary();
@@ -18471,6 +18733,14 @@ Typr["U"] = {
         toast('找不到要打开的考试，已回到复习库', 'warning', 4200);
         return false;
       }
+      if (exam.offlinePage) {
+        currentFolderId = exam.folderId;
+        currentExamId = '';
+        view = 'library';
+        render();
+        void openStoredOfflineHtml(exam, { replace: !!options.standalone });
+        return true;
+      }
       currentFolderId = exam.folderId;
       currentExamId = exam.id;
       currentQuestionIndex = 0;
@@ -18481,6 +18751,8 @@ Typr["U"] = {
 
     return {
       openExam,
+      saveOfflinePage,
+      refreshLibrary: refreshLibraryFromStorage,
       openLibrary() {
         loadLibrary();
         currentFolderId = ROOT_ID;
@@ -18536,6 +18808,8 @@ Typr["U"] = {
     deleteExam,
     setDefaultFolder,
     addOrUpdateExam,
+    upsertOfflineExam,
+    examQuestionCount,
     listFolderContents,
     getExam,
     latestAddedExam,
@@ -19494,7 +19768,6 @@ Typr["U"] = {
   ].join(', ');
   const NOISE_SELECTOR = [
     '#cxr-review-root',
-    '.cxr-offline-save-tip',
     '.cxr-offline-sidebar-toggle',
     '#cxr-hide-legacy-export-ui',
     '.xxt-own-ui',
@@ -19535,8 +19808,6 @@ Typr["U"] = {
     'finished'
   ];
   const SIDEBAR_STATE_CLASSES = ['active', 'current', 'redBorder', 'done', 'right', 'wrong', 'selected', 'checked'];
-
-  let prepared = false;
 
   function cleanFileName(value) {
     const name = String(value || '')
@@ -19983,8 +20254,32 @@ Typr["U"] = {
         document.querySelectorAll(NOISE).forEach(function (node) { node.remove(); });
       } catch (_) {}
     }
-    function isFilePage() {
-      return location.protocol === 'file:';
+    function sidebarElement() {
+      return document.querySelector('.cxr-offline-sidebar');
+    }
+    function toggleElement() {
+      return document.querySelector('.cxr-offline-sidebar-toggle');
+    }
+    var lastTogglePos = null;
+    function placeToggle() {
+      var toggle = toggleElement();
+      var bar = sidebarElement();
+      if (!toggle || !bar) return;
+      var rect = bar.getBoundingClientRect ? bar.getBoundingClientRect() : null;
+      if (rect && rect.width > 0 && rect.height > 0) {
+        var width = toggle.offsetWidth || 24;
+        lastTogglePos = {
+          left: Math.max(4, Math.round(rect.left - width + 2)),
+          top: Math.max(8, Math.round(rect.top + 12))
+        };
+      }
+      if (lastTogglePos) {
+        toggle.style.left = lastTogglePos.left + 'px';
+        toggle.style.top = lastTogglePos.top + 'px';
+        toggle.style.right = 'auto';
+        toggle.style.bottom = 'auto';
+        toggle.classList.add('is-ready');
+      }
     }
     function questions() {
       return Array.prototype.slice.call(document.querySelectorAll('.cxr-offline-question'));
@@ -20080,11 +20375,14 @@ Typr["U"] = {
     }
     function init() {
       removeNoise();
-      var tip = document.querySelector('.cxr-offline-save-tip');
-      if (isFilePage() && tip && tip.parentNode) tip.parentNode.removeChild(tip);
-      var toggle = document.querySelector('.cxr-offline-sidebar-toggle');
+      var toggle = toggleElement();
       if (toggle) updateToggle(toggle);
-      if (!isFilePage() && typeof MutationObserver === 'function') {
+      placeToggle();
+      setTimeout(placeToggle, 240);
+      window.addEventListener('resize', function () {
+        if (!document.body.classList.contains('cxr-offline-sidebar-collapsed')) placeToggle();
+      }, { passive: true });
+      if (typeof MutationObserver === 'function') {
         var observer = new MutationObserver(function () { removeNoise(); });
         observer.observe(document.body, { childList: true });
         setTimeout(function () { observer.disconnect(); removeNoise(); }, 4000);
@@ -20104,13 +20402,10 @@ Typr["U"] = {
         }
         var sideToggle = target.closest('.cxr-offline-sidebar-toggle');
         if (sideToggle) {
-          document.body.classList.toggle('cxr-offline-sidebar-collapsed');
+          var collapsedNow = document.body.classList.toggle('cxr-offline-sidebar-collapsed');
           updateToggle(sideToggle);
+          if (!collapsedNow) placeToggle();
           event.preventDefault();
-          return;
-        }
-        if (target.closest('.cxr-offline-save-tip')) {
-          if (target.closest('[data-cxr-offline-restore]')) location.reload();
           return;
         }
         var sideItem = target.closest('.cxr-offline-sidebar li');
@@ -20182,55 +20477,19 @@ Typr["U"] = {
     .cxr-offline-answer{display:none!important}
     .cxr-offline-question.is-answer-open>.cxr-offline-answer,
     .cxr-offline-question.is-answer-open .cxr-offline-answer{display:block!important}
-    .cxr-offline-sidebar-toggle{position:fixed;right:0;top:50%;transform:translateY(-50%);z-index:2147483000;display:flex;flex-direction:column;align-items:center;gap:4px;width:34px;padding:10px 0;border:1px solid #c8d6ee;border-right:0;border-radius:12px 0 0 12px;background:#fff;color:#315baf;box-shadow:0 4px 18px rgba(30,66,115,.18);cursor:pointer;font-family:system-ui,"Microsoft YaHei",sans-serif}
+    .cxr-offline-sidebar-toggle{position:fixed;left:50%;top:82px;z-index:2147483000;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;width:24px;padding:8px 0;border:1px solid #c8d6ee;border-right:0;border-radius:10px 0 0 10px;background:#fff;color:#315baf;box-shadow:-2px 3px 12px rgba(30,66,115,.16);cursor:pointer;font-family:system-ui,"Microsoft YaHei",sans-serif;opacity:0;pointer-events:none}
+    .cxr-offline-sidebar-toggle.is-ready{opacity:1;pointer-events:auto}
     .cxr-offline-sidebar-toggle:hover{background:#eef4ff}
-    .cxr-offline-sidebar-toggle-arrow{font-size:20px;font-weight:700;line-height:1;font-family:system-ui,sans-serif}
-    .cxr-offline-sidebar-toggle-text{font-size:12px;line-height:1;letter-spacing:2px;writing-mode:vertical-rl}
+    .cxr-offline-sidebar-toggle-arrow{font-size:16px;font-weight:700;line-height:1;font-family:system-ui,sans-serif}
+    .cxr-offline-sidebar-toggle-text{font-size:11px;line-height:1;letter-spacing:1px;writing-mode:vertical-rl}
     body.cxr-offline-sidebar-collapsed .cxr-offline-sidebar{display:none!important}
-    .cxr-offline-save-tip{position:fixed;left:50%;bottom:24px;z-index:2147483001;width:min(780px,92vw);transform:translateX(-50%);padding:14px 18px 12px;border:1px solid #b9cdf7;border-radius:12px;background:#fff;color:#17335c;box-shadow:0 10px 36px rgba(16,44,86,.22);font:14px/1.7 system-ui,"Microsoft YaHei",sans-serif}
-    .cxr-offline-save-tip strong{display:block;margin-bottom:4px;color:#194997;font-size:15px}
-    .cxr-offline-save-tip b{color:#1749a8}
-    .cxr-offline-save-actions{margin-top:8px;display:flex;justify-content:flex-end}
-    .cxr-offline-save-actions button{padding:5px 12px;border:1px solid #c8d6ee;border-radius:7px;background:#f5f8ff;color:#2b5bb5;font:13px/1.4 system-ui,"Microsoft YaHei",sans-serif;cursor:pointer}
-    .cxr-offline-save-actions button:hover{background:#e7efff}
   `;
 
-  function addOfflineUi(doc, title, sidebar) {
+  function addOfflineUi(doc, sidebar) {
     const style = doc.createElement('style');
     style.setAttribute('data-cxr-offline-style', '1');
     style.textContent = OFFLINE_CSS;
     (doc.head || doc.documentElement).appendChild(style);
-
-    const tip = doc.createElement('div');
-    tip.className = 'cxr-offline-save-tip';
-    tip.setAttribute('role', 'status');
-    const tipTitle = doc.createElement('strong');
-    tipTitle.textContent = '已整理成空白复习页，按 Ctrl+S 保存';
-    const tipText = doc.createElement('div');
-    const nameBold = doc.createElement('b');
-    nameBold.textContent = title;
-    const htmlBold = doc.createElement('b');
-    htmlBold.textContent = `${title}.html`;
-    const filesBold = doc.createElement('b');
-    filesBold.textContent = `${title}_files`;
-    tipText.append(
-      doc.createTextNode('保存类型选“网页，全部”，文件名用“'),
-      nameBold,
-      doc.createTextNode('”。保存后会得到 '),
-      htmlBold,
-      doc.createTextNode(' 和 '),
-      filesBold,
-      doc.createTextNode(' 文件夹：两个都要保留，必须放在同一个目录，打开 HTML 就能直接复习。')
-    );
-    const actions = doc.createElement('div');
-    actions.className = 'cxr-offline-save-actions';
-    const restore = doc.createElement('button');
-    restore.type = 'button';
-    restore.setAttribute('data-cxr-offline-restore', '1');
-    restore.textContent = '恢复原页面';
-    actions.appendChild(restore);
-    tip.append(tipTitle, tipText, actions);
-    doc.body.prepend(tip);
 
     if (sidebar) {
       sidebar.classList.add('cxr-offline-sidebar');
@@ -20312,7 +20571,7 @@ Typr["U"] = {
     stripEventAttributes(clone);
     clone.querySelectorAll('[style]').forEach(cleanInlineStyle);
     absolutizeResources(clone, baseUrl);
-    addOfflineUi(clone, title, resolvedSidebar);
+    addOfflineUi(clone, resolvedSidebar);
 
     // 保持原页面里正文距离视口顶部的留白（去掉顶部栏后仍与原页对齐）
     if (cloneRoot.parentElement === clone.body && originalTop > 0) {
@@ -20327,25 +20586,326 @@ Typr["U"] = {
     };
   }
 
-  function prepareOfflinePage(targetDoc, options = {}) {
-    const result = buildOfflineDocument(targetDoc, options);
-    targetDoc.open();
-    targetDoc.write(result.html);
-    targetDoc.close();
-    prepared = true;
+  const cssTextCache = new Map();
+  const assetDataUrlCache = new Map();
+
+  function headerMime(headers) {
+    const match = String(headers || '').match(/content-type\s*:\s*([^\r\n]+)/i);
+    return match ? match[1].split(';')[0].trim() : '';
+  }
+
+  function guessMime(url) {
+    const clean = String(url || '').split(/[?#]/)[0].toLowerCase();
+    if (/\.png$/.test(clean)) return 'image/png';
+    if (/\.jpe?g$/.test(clean)) return 'image/jpeg';
+    if (/\.gif$/.test(clean)) return 'image/gif';
+    if (/\.webp$/.test(clean)) return 'image/webp';
+    if (/\.svg$/.test(clean)) return 'image/svg+xml';
+    if (/\.ico$/.test(clean)) return 'image/x-icon';
+    if (/\.woff2$/.test(clean)) return 'font/woff2';
+    if (/\.woff$/.test(clean)) return 'font/woff';
+    if (/\.ttf$/.test(clean)) return 'font/ttf';
+    if (/\.otf$/.test(clean)) return 'font/otf';
+    if (/\.eot$/.test(clean)) return 'application/vnd.ms-fontobject';
+    return 'application/octet-stream';
+  }
+
+  function bytesToBase64(bytes) {
+    let binary = '';
+    const chunk = 0x8000;
+    for (let index = 0; index < bytes.length; index += chunk) {
+      binary += String.fromCharCode.apply(null, bytes.subarray(index, index + chunk));
+    }
+    return btoa(binary);
+  }
+
+  function arrayBufferToDataUrl(buffer, mime) {
+    return `data:${(mime || 'application/octet-stream').split(';')[0].trim() || 'application/octet-stream'};base64,${bytesToBase64(new Uint8Array(buffer))}`;
+  }
+
+  function blobToDataUrl(blob) {
+    return new Promise(resolve => {
+      try {
+        if (blob && typeof blob.arrayBuffer === 'function') {
+          blob.arrayBuffer().then(buffer => {
+            resolve(arrayBufferToDataUrl(buffer, blob.type || 'application/octet-stream'));
+          }).catch(() => resolve(''));
+          return;
+        }
+        if (typeof FileReader === 'function') {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result || ''));
+          reader.onerror = () => resolve('');
+          reader.readAsDataURL(blob);
+          return;
+        }
+      } catch (_) {}
+      resolve('');
+    });
+  }
+
+  function gmRequest(url, responseType) {
+    return new Promise(resolve => {
+      if (typeof GM_xmlhttpRequest !== 'function') { resolve(null); return; }
+      let settled = false;
+      const finish = value => {
+        if (settled) return;
+        settled = true;
+        resolve(value);
+      };
+      try {
+        GM_xmlhttpRequest({
+          method: 'GET',
+          url,
+          responseType,
+          timeout: 15000,
+          onload: response => {
+            if (response && response.status && response.status >= 400) return finish(null);
+            finish(response || null);
+          },
+          onerror: () => finish(null),
+          ontimeout: () => finish(null),
+          onabort: () => finish(null)
+        });
+      } catch (_) { finish(null); }
+    });
+  }
+
+  async function fetchTextRaw(url, options) {
+    if (options && typeof options.fetchText === 'function') {
+      try {
+        const value = await options.fetchText(url);
+        if (typeof value === 'string' && value) return value;
+      } catch (_) {}
+    }
+    if (typeof GM_xmlhttpRequest === 'function') {
+      const response = await gmRequest(url, 'text');
+      const value = response && (response.responseText || (typeof response.response === 'string' ? response.response : ''));
+      if (value) return value;
+    }
+    if (typeof fetch === 'function') {
+      try {
+        const response = await fetch(url, { credentials: 'include' });
+        if (response && response.ok) return await response.text();
+      } catch (_) {}
+    }
+    return '';
+  }
+
+  async function fetchDataUrlRaw(url, options) {
+    if (/^data:/i.test(url)) return url;
+    if (options && typeof options.fetchDataUrl === 'function') {
+      try {
+        const value = await options.fetchDataUrl(url);
+        if (typeof value === 'string' && value.startsWith('data:')) return value;
+      } catch (_) {}
+    }
+    if (typeof fetch === 'function') {
+      try {
+        const response = await fetch(url, { credentials: 'include' });
+        if (response && response.ok) {
+          const blob = await response.blob();
+          const dataUrl = await blobToDataUrl(blob);
+          if (dataUrl) return dataUrl;
+        }
+      } catch (_) {}
+    }
+    if (typeof GM_xmlhttpRequest === 'function') {
+      const response = await gmRequest(url, 'arraybuffer');
+      const body = response && response.response;
+      if (body) {
+        const mime = headerMime(response.responseHeaders) || guessMime(url);
+        if (typeof body === 'string') return '';
+        if (body instanceof ArrayBuffer || body.byteLength != null) {
+          return arrayBufferToDataUrl(body, mime);
+        }
+        if (typeof body === 'object' && typeof body.arrayBuffer === 'function') {
+          try { return arrayBufferToDataUrl(await body.arrayBuffer(), mime); } catch (_) {}
+        }
+      }
+    }
+    return '';
+  }
+
+  function cachedFetchText(url, options) {
+    if (cssTextCache.has(url)) return cssTextCache.get(url);
+    const pending = fetchTextRaw(url, options).catch(() => '');
+    cssTextCache.set(url, pending);
+    pending.then(value => { if (!value) cssTextCache.delete(url); });
+    return pending;
+  }
+
+  function cachedFetchDataUrl(url, options) {
+    if (/^data:/i.test(url)) return Promise.resolve(url);
+    if (assetDataUrlCache.has(url)) return assetDataUrlCache.get(url);
+    const pending = fetchDataUrlRaw(url, options).catch(() => '');
+    assetDataUrlCache.set(url, pending);
+    pending.then(value => { if (!value) assetDataUrlCache.delete(url); });
+    return pending;
+  }
+
+  async function inlineCssAssets(css, baseUrl, stats, options) {
+    const textValue = String(css || '');
+    const regex = /url\(\s*(['"]?)([^)'"]+)\1\s*\)/gi;
+    const resolvedByRaw = new Map();
+    const unique = new Set();
+    let match;
+    while ((match = regex.exec(textValue))) {
+      const raw = match[2].trim();
+      if (!raw || /^(?:data:|#|about:|javascript:|mailto:|tel:)/i.test(raw)) continue;
+      let abs = '';
+      try { abs = new URL(raw, baseUrl).href; } catch (_) { continue; }
+      if (!/^(?:https?:|file:|blob:)/i.test(abs)) continue;
+      resolvedByRaw.set(match[0], abs);
+      unique.add(abs);
+    }
+    if (!unique.size) return textValue;
+    const dataByUrl = new Map();
+    for (const abs of unique) {
+      const dataUrl = await cachedFetchDataUrl(abs, options);
+      if (dataUrl) dataByUrl.set(abs, dataUrl);
+      else if (stats) stats.failedAssets += 1;
+    }
+    return textValue.replace(regex, (whole, quote, raw) => {
+      const trimmed = String(raw || '').trim();
+      if (!trimmed || /^(?:data:|#|about:|javascript:|mailto:|tel:)/i.test(trimmed)) return whole;
+      let abs = resolvedByRaw.get(whole);
+      if (!abs) {
+        try { abs = new URL(trimmed, baseUrl).href; } catch (_) { return whole; }
+      }
+      if (dataByUrl.has(abs)) return `url("${dataByUrl.get(abs)}")`;
+      if (/^(?:https?:|file:|blob:)/i.test(abs)) return `url("${abs}")`;
+      return whole;
+    });
+  }
+
+  async function inlineSrcsetValue(value, baseUrl, stats, options) {
+    const entries = String(value || '').split(',').map(item => item.trim()).filter(Boolean);
+    const output = [];
+    for (const entry of entries) {
+      const parts = entry.split(/\s+/);
+      const raw = parts.shift() || '';
+      if (!raw) continue;
+      let abs = raw;
+      try { abs = new URL(raw, baseUrl).href; } catch (_) {}
+      const dataUrl = /^data:/i.test(abs) ? abs : await cachedFetchDataUrl(abs, options);
+      if (!dataUrl && stats) stats.failedAssets += 1;
+      output.push([dataUrl || abs, ...parts].join(' ').trim());
+    }
+    return output.join(', ');
+  }
+
+  async function inlineDocumentAssets(doc, baseUrl, stats, options) {
+    const links = Array.from(doc.querySelectorAll('link[rel~="stylesheet" i]'));
+    for (const link of links) {
+      const rawHref = link.getAttribute('href') || '';
+      let href = rawHref;
+      try { href = new URL(rawHref, baseUrl).href; } catch (_) {}
+      if (!/^(?:https?:|file:)/i.test(href)) continue;
+      const css = await cachedFetchText(href, options);
+      if (!css) {
+        if (stats) stats.failedAssets += 1;
+        continue;
+      }
+      const inlinedCss = await inlineCssAssets(css, href, stats, options);
+      const style = doc.createElement('style');
+      style.setAttribute('data-cxr-inlined', href);
+      style.textContent = inlinedCss;
+      link.replaceWith(style);
+      if (stats) stats.inlinedStyles += 1;
+    }
+    const styles = Array.from(doc.querySelectorAll('style'));
+    for (const style of styles) {
+      if (style.hasAttribute('data-cxr-inlined')) continue;
+      if (!/url\(/i.test(style.textContent || '')) continue;
+      style.textContent = await inlineCssAssets(style.textContent, baseUrl, stats, options);
+    }
+    const styled = Array.from(doc.querySelectorAll('[style*="url(" i]'));
+    for (const node of styled) {
+      const current = node.getAttribute('style') || '';
+      const next = await inlineCssAssets(current, baseUrl, stats, options);
+      if (next !== current) node.setAttribute('style', next);
+    }
+    const media = Array.from(doc.querySelectorAll('img, video[poster], source[src], audio[src]'));
+    for (const node of media) {
+      if (node.tagName === 'IMG') {
+        const lazy = node.getAttribute('data-src') || node.getAttribute('data-original') || node.getAttribute('data-url') || '';
+        const current = node.getAttribute('src') || '';
+        const target = lazy || current;
+        if (target) {
+          let abs = target;
+          try { abs = new URL(target, baseUrl).href; } catch (_) {}
+          const dataUrl = /^data:/i.test(abs) ? abs : await cachedFetchDataUrl(abs, options);
+          if (dataUrl) {
+            node.setAttribute('src', dataUrl);
+            node.removeAttribute('data-src');
+            node.removeAttribute('data-original');
+            node.removeAttribute('data-url');
+          } else {
+            if (stats) stats.failedAssets += 1;
+            if (/^(?:https?:|file:|blob:)/i.test(abs)) node.setAttribute('src', abs);
+          }
+        }
+        if (node.hasAttribute('srcset')) {
+          const next = await inlineSrcsetValue(node.getAttribute('srcset'), baseUrl, stats, options);
+          if (next) node.setAttribute('srcset', next);
+        }
+      } else {
+        const attr = node.tagName === 'VIDEO' ? 'poster' : 'src';
+        const value = node.getAttribute(attr) || '';
+        if (!value) continue;
+        let abs = value;
+        try { abs = new URL(value, baseUrl).href; } catch (_) {}
+        const dataUrl = /^data:/i.test(abs) ? abs : await cachedFetchDataUrl(abs, options);
+        if (dataUrl) node.setAttribute(attr, dataUrl);
+        else {
+          if (stats) stats.failedAssets += 1;
+          if (/^(?:https?:|file:|blob:)/i.test(abs)) node.setAttribute(attr, abs);
+        }
+      }
+    }
+  }
+
+  function byteLengthOf(value) {
+    try {
+      if (typeof TextEncoder === 'function') return new TextEncoder().encode(value).length;
+    } catch (_) {}
+    return String(value || '').length;
+  }
+
+  async function buildStoredOfflinePage(sourceDoc, options = {}) {
+    const built = buildOfflineDocument(sourceDoc, options);
+    const baseUrl = options.baseUrl || sourceDoc.baseURI || (sourceDoc.location && sourceDoc.location.href)
+      || (global.location && global.location.href) || '';
+    const parser = new DOMParser();
+    const parsed = parser.parseFromString(built.html, 'text/html');
+    const stats = { failedAssets: 0, inlinedStyles: 0 };
+    await inlineDocumentAssets(parsed, baseUrl, stats, options);
+    const html = '<!doctype html>\n' + parsed.documentElement.outerHTML;
     return {
-      prepared: true,
-      title: result.title,
-      questionCount: result.questionCount,
-      hasSidebar: result.hasSidebar
+      title: built.title,
+      questionCount: built.questionCount,
+      hasSidebar: built.hasSidebar,
+      html,
+      bytes: byteLengthOf(html),
+      failedAssets: stats.failedAssets,
+      inlinedStyles: stats.inlinedStyles
     };
+  }
+
+  function hasExamContent(sourceDoc) {
+    try {
+      return findQuestions(sourceDoc || global.document).length > 0;
+    } catch (_) {
+      return false;
+    }
   }
 
   global.CxrOfflinePage = {
     buildOfflineDocument,
-    prepareOfflinePage,
-    cleanFileName,
-    isPrepared: () => prepared
+    buildStoredOfflinePage,
+    hasExamContent,
+    cleanFileName
   };
 })();
 
@@ -20400,11 +20960,11 @@ Typr["U"] = {
     }
   }
 
-  function cxrPrepareOfflinePage() {
-    if (!globalThis.CxrOfflinePage || typeof globalThis.CxrOfflinePage.prepareOfflinePage !== 'function') {
+  async function cxrBuildStoredOfflinePage() {
+    if (!globalThis.CxrOfflinePage || typeof globalThis.CxrOfflinePage.buildStoredOfflinePage !== 'function') {
       throw new Error('离线复习页模块没有加载');
     }
-    return globalThis.CxrOfflinePage.prepareOfflinePage(document, {
+    return await globalThis.CxrOfflinePage.buildStoredOfflinePage(document, {
       title: cxrFindTitle({})
     });
   }
@@ -20418,20 +20978,19 @@ Typr["U"] = {
       if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return;
       if (String(event.key || '').toLowerCase() !== 's') return;
       if (event.isComposing) return;
+      if (cxrReviewTabTarget()) return;
+      let hasContent = false;
       try {
-        if (globalThis.CxrOfflinePage && globalThis.CxrOfflinePage.isPrepared()) {
-          try { event.stopImmediatePropagation(); } catch (_) {}
-          return;
-        }
+        hasContent = !!(globalThis.CxrOfflinePage
+          && typeof globalThis.CxrOfflinePage.hasExamContent === 'function'
+          && globalThis.CxrOfflinePage.hasExamContent(document));
       } catch (_) {}
-      try {
-        // 不阻止浏览器默认的“另存为”：先把当前页同步整理成空白复习页，浏览器随后保存的就是整理后的页面和文件名。
-        const result = cxrPrepareOfflinePage();
-        if (result && result.prepared) {
-          // 整理成功后不再让页面自己的快捷键逻辑（例如原脚本自定义导出快捷键）拦截这次 Ctrl+S。
-          try { event.stopImmediatePropagation(); } catch (_) {}
-        }
-      } catch (_) {}
+      if (!hasContent) return;
+      try { event.preventDefault(); } catch (_) {}
+      try { event.stopImmediatePropagation(); } catch (_) {}
+      if (reviewApp && typeof reviewApp.saveOfflinePage === 'function') {
+        void reviewApp.saveOfflinePage();
+      }
     }, true);
   }
 
@@ -20496,6 +21055,79 @@ Typr["U"] = {
 
   function cxrWriteLibraryRaw(serialized) {
     return cxrWriteStorageRaw(CXR_LIBRARY_KEY, serialized);
+  }
+
+  const CXR_OFFLINE_DB_NAME = 'cxr_offline_pages_v1';
+  const CXR_OFFLINE_STORE = 'pages';
+  let cxrOfflineDbPromise = null;
+
+  function cxrOpenOfflineDb() {
+    if (cxrOfflineDbPromise) return cxrOfflineDbPromise;
+    cxrOfflineDbPromise = new Promise((resolve, reject) => {
+      if (typeof indexedDB === 'undefined') {
+        reject(new Error('当前浏览器不支持离线复习页本地存储'));
+        return;
+      }
+      let request;
+      try {
+        request = indexedDB.open(CXR_OFFLINE_DB_NAME, 1);
+      } catch (error) {
+        reject(error);
+        return;
+      }
+      request.onupgradeneeded = () => {
+        const db = request.result;
+        if (!db.objectStoreNames.contains(CXR_OFFLINE_STORE)) db.createObjectStore(CXR_OFFLINE_STORE);
+      };
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error || new Error('无法打开离线复习页存储'));
+      request.onblocked = () => reject(new Error('离线复习页存储被其他标签页占用，请关闭其他复习库标签页后重试'));
+    });
+    cxrOfflineDbPromise.catch(() => { cxrOfflineDbPromise = null; });
+    return cxrOfflineDbPromise;
+  }
+
+  async function cxrWriteOfflinePage(examId, html, meta) {
+    const db = await cxrOpenOfflineDb();
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(CXR_OFFLINE_STORE, 'readwrite');
+      tx.objectStore(CXR_OFFLINE_STORE).put({
+        html: String(html || ''),
+        savedAt: Number(meta && meta.savedAt) || Date.now(),
+        bytes: Number(meta && meta.bytes) || String(html || '').length
+      }, String(examId));
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error || new Error('写入离线复习页失败'));
+      tx.onabort = () => reject(tx.error || new Error('写入离线复习页被中止'));
+    });
+    return true;
+  }
+
+  async function cxrReadOfflinePage(examId) {
+    const db = await cxrOpenOfflineDb();
+    return await new Promise((resolve, reject) => {
+      const tx = db.transaction(CXR_OFFLINE_STORE, 'readonly');
+      const request = tx.objectStore(CXR_OFFLINE_STORE).get(String(examId));
+      request.onsuccess = () => {
+        const record = request.result;
+        if (!record) return resolve('');
+        if (typeof record === 'string') return resolve(record);
+        resolve(typeof record.html === 'string' ? record.html : '');
+      };
+      request.onerror = () => reject(request.error || new Error('读取离线复习页失败'));
+    });
+  }
+
+  async function cxrDeleteOfflinePage(examId) {
+    const db = await cxrOpenOfflineDb();
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(CXR_OFFLINE_STORE, 'readwrite');
+      tx.objectStore(CXR_OFFLINE_STORE).delete(String(examId));
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error || new Error('删除离线复习页失败'));
+      tx.onabort = () => reject(tx.error || new Error('删除离线复习页被中止'));
+    });
+    return true;
   }
 
   function cxrFindTitle(extracted) {
@@ -20805,7 +21437,11 @@ Typr["U"] = {
       storageRead: cxrReadLibraryRaw,
       storageWrite: cxrWriteLibraryRaw,
       extractExam: cxrExtractExamForReview,
-      prepareOfflinePage: cxrPrepareOfflinePage,
+      buildOfflinePage: cxrBuildStoredOfflinePage,
+      writeOfflinePage: cxrWriteOfflinePage,
+      readOfflinePage: cxrReadOfflinePage,
+      deleteOfflinePage: cxrDeleteOfflinePage,
+      sourceInfo: () => ({ ...cxrSourceInfo(false), extractionSource: 'page' }),
       dockStorageRead: () => cxrReadStorageRaw(CXR_DOCK_POSITION_KEY),
       dockStorageWrite: serialized => cxrWriteStorageRaw(CXR_DOCK_POSITION_KEY, serialized)
     };
