@@ -2,7 +2,7 @@
 // @name         学习通题目导出-本地复习版
 // @namespace    local.chaoxing-review
 // @license      GPL-3.0
-// @version      1.17.0
+// @version      1.17.1
 // @run-at       document-start
 // @description  学习通考试与作业复习：保留本地复习库；按 Ctrl+S 把当前作业/考试保存为空白离线复习页（只含题目内容、默认未作答）；复习库可选择本地文件夹作为根目录，像文件管理器一样读取目录结构、新建/移动文件夹和 HTML，点条目直接打开复习。
 // @homepageURL  https://github.com/w-java123/chaoxing-review
@@ -18213,6 +18213,7 @@ Typr["U"] = {
         const toolsHtml = `
           <button type="button" class="cxr-btn" data-cxr-action="pick-local-dir" title="点击更换本地目录">本地目录：${escapeHtml(localRootName)}</button>
           <button type="button" class="cxr-btn" data-cxr-action="refresh-local" title="重新读取本地目录结构和 HTML">刷新</button>
+          <button type="button" class="cxr-btn" data-cxr-action="local-use-virtual" title="切回浏览器内置复习库（浏览器里原来的文件夹和离线页仍然保留）">改用浏览器存储</button>
           ${localCloseButtonHtml()}`;
         return renderLibraryShell({
           subtitle: '本地文件夹 · 正在读取目录',
@@ -18232,6 +18233,7 @@ Typr["U"] = {
       const toolsHtml = `
         <button type="button" class="cxr-btn" data-cxr-action="pick-local-dir" title="点击更换本地目录">本地目录：${escapeHtml(localRootName)}</button>
         <button type="button" class="cxr-btn" data-cxr-action="refresh-local" title="重新读取本地目录结构和 HTML">刷新</button>
+        <button type="button" class="cxr-btn" data-cxr-action="local-use-virtual" title="切回浏览器内置复习库（浏览器里原来的文件夹和离线页仍然保留）">改用浏览器存储</button>
         <label class="cxr-default-picker" title="在考试页面按 Ctrl+S 保存时，HTML 默认放进这个文件夹">
           <span>新考试默认加入</span>
           <select data-cxr-role="local-default-folder" aria-label="新考试默认加入本地文件夹">${localFolderOptionsHtml(localDefaultPath)}</select>
