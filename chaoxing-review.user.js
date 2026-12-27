@@ -2,9 +2,9 @@
 // @name         学习通题目导出-本地复习版
 // @namespace    local.chaoxing-review
 // @license      GPL-3.0
-// @version      1.14.1
+// @version      1.15.0
 // @run-at       document-start
-// @description  在原题目导出脚本上增加本地复习库：隐藏旧导出面板，保留可拖动悬浮入口、一键加入并直达刚加入的题库，原生读取考试与作业题目，自动收录官方答案或仅题目，文件夹分层整理，无计时刷题并逐题手动核对答案。
+// @description  学习通考试与作业复习：保留本地复习库，并可生成只含题目内容、默认空白作答的离线原页，按 Ctrl+S 保存为 HTML 与同名资源文件夹。
 // @homepageURL  https://github.com/w-java123/chaoxing-review
 // @supportURL   https://github.com/w-java123/chaoxing-review/issues
 // @downloadURL  https://raw.githubusercontent.com/w-java123/chaoxing-review/master/chaoxing-review.user.js
@@ -16787,6 +16787,8 @@ Typr["U"] = {
     .cxr-dock-btn svg { width: 16px; height: 16px; flex: 0 0 auto; }
     .cxr-dock-btn.cxr-dock-add { background: #2563eb; border-color: #2563eb; color: #fff; }
     .cxr-dock-btn.cxr-dock-add:hover:not(:disabled) { background: #1d4ed8; }
+    .cxr-dock-btn.cxr-dock-offline { border-color: rgba(37, 99, 235, .38); color: #1d4ed8; font-weight: 600; }
+    .cxr-dock-btn.cxr-dock-offline:hover:not(:disabled) { background: #edf3ff; }
     .cxr-dock-btn.cxr-dock-latest { border-color: rgba(47, 103, 246, .28); color: #2457d8; }
     .cxr-dock-btn.cxr-dock-latest:hover:not(:disabled) { background: #edf3ff; }
     :host(.cxr-standalone) .cxr-dock { display: none; }
@@ -17356,6 +17358,7 @@ Typr["U"] = {
       storageRead: () => '',
       storageWrite: () => true,
       extractExam: null,
+      prepareOfflinePage: null,
       now: () => Date.now(),
       makeId: defaultId,
       confirmDelete: null,
@@ -17375,6 +17378,7 @@ Typr["U"] = {
     let leftSidebarCollapsed = false;
     let rightSidebarCollapsed = false;
     let addBusy = false;
+    let offlineBusy = false;
     let saveTimer = null;
     let currentDialog = null;
     let scrollFrame = 0;
@@ -17396,6 +17400,10 @@ Typr["U"] = {
           <svg viewBox="0 0 24 24" fill="currentColor"><circle cx="8" cy="6" r="1.7"/><circle cx="16" cy="6" r="1.7"/><circle cx="8" cy="12" r="1.7"/><circle cx="16" cy="12" r="1.7"/><circle cx="8" cy="18" r="1.7"/><circle cx="16" cy="18" r="1.7"/></svg>
           <span>拖动</span>
         </div>
+        <button type="button" class="cxr-dock-btn cxr-dock-offline" data-cxr-action="save-offline-exam" title="把当前页整理成空白复习页，再按 Ctrl+S 保存为 HTML">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v11m-4-4 4 4 4-4M5 19h14"/></svg>
+          <span data-cxr-offline-label>保存复习页</span>
+        </button>
         <button type="button" class="cxr-dock-btn cxr-dock-add" data-cxr-action="add-exam">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
           <span data-cxr-add-label>加入复习库</span>
@@ -17416,6 +17424,8 @@ Typr["U"] = {
     (doc.documentElement || doc.body).appendChild(host);
 
     const dock = shadow.querySelector('.cxr-dock');
+    const dockOffline = shadow.querySelector('.cxr-dock-offline');
+    const dockOfflineLabel = shadow.querySelector('[data-cxr-offline-label]');
     const dockAdd = shadow.querySelector('.cxr-dock-add');
     const dockAddLabel = shadow.querySelector('[data-cxr-add-label]');
     const dockLatest = shadow.querySelector('.cxr-dock-latest');
@@ -17430,6 +17440,8 @@ Typr["U"] = {
 
     function renderDock() {
       if (!dock || !dockAdd || !dockAddLabel) return;
+      if (dockOffline) dockOffline.disabled = offlineBusy;
+      if (dockOfflineLabel) dockOfflineLabel.textContent = offlineBusy ? '正在整理…' : '保存复习页';
       dockAdd.disabled = addBusy;
       dockAddLabel.textContent = addBusy ? '正在保存…' : '加入复习库';
       if (dockLatest) {
@@ -18152,6 +18164,28 @@ Typr["U"] = {
       if (!action) return;
       if (action === 'dialog-cancel') { closeDialog(null); return; }
       if (action === 'dialog-ok') { submitDialog(); return; }
+      if (action === 'save-offline-exam') {
+        if (offlineBusy) return;
+        if (typeof options.prepareOfflinePage !== 'function') {
+          toast('当前脚本没有接入离线复习页功能', 'error');
+          return;
+        }
+        offlineBusy = true;
+        refreshDock();
+        let error = null;
+        try {
+          // 整理成功后当前页已经被替换成空白复习页并显示按 Ctrl+S 的提示，不需要再弹 toast。
+          options.prepareOfflinePage();
+        } catch (err) {
+          error = err;
+        }
+        offlineBusy = false;
+        if (error) {
+          refreshDock();
+          toast(`无法整理复习页：${error && error.message ? error.message : error}`, 'error', 5400);
+        }
+        return;
+      }
       if (action === 'add-exam') { await addCurrentExam(); return; }
       if (action === 'open-latest-exam') {
         loadLibrary();
@@ -19427,6 +19461,897 @@ Typr["U"] = {
 (function () {
   'use strict';
 
+  const global = globalThis;
+
+  const QUESTION_SELECTOR = '.questionLi, .TiMu.newTiMu, .TiMu:not(.fanyaMarking)';
+  const TITLE_SELECTOR = '.mark_title, .newTestTitle, .TestTitle_name, .exam-title, .test-title, .work-title';
+  const SIDEBAR_SELECTOR = [
+    '.fanyaMarking_right',
+    '#rightHeight',
+    '#answerCard',
+    '#answerSheet',
+    '#answer_sheet',
+    '.answerCard',
+    '.answer-card',
+    '.answer_card',
+    '.answerSheet',
+    '.answer-sheet',
+    '[class*="answer"][class*="card"]'
+  ].join(', ');
+  const ANSWER_SELECTOR = '.mark_answer, .newAnswerBx .correctAnswerBx, .correctAnswerBx, .rightAnswerContent';
+  const STUDENT_ANSWER_SELECTOR = [
+    '.stuAnswerContent',
+    '.myanswer',
+    '.myAnswer',
+    '.myAnswerBox',
+    '.myanswerbox',
+    '.yourAnswer',
+    '.studentAnswer',
+    '.student-answer',
+    '.stuAnswer',
+    '.userAnswer',
+    '.my_answer'
+  ].join(', ');
+  const NOISE_SELECTOR = [
+    '#cxr-review-root',
+    '.cxr-offline-save-tip',
+    '.cxr-offline-sidebar-toggle',
+    '#cxr-hide-legacy-export-ui',
+    '.xxt-own-ui',
+    '#xxt-panel',
+    '[id^="xxt-"]',
+    'plasmo-csui',
+    'doubao-ai-csui',
+    'doubao-ai-vocabruary-popup-card',
+    '[id^="doubao-ai-"]',
+    '[id^="dx-sibebar"]',
+    '#edui_fixedlayer',
+    '.reportBox',
+    '#ariaHtmlEnd',
+    '.maskDiv',
+    '.mask-no-bg',
+    'script',
+    'noscript',
+    'template',
+    'iframe',
+    'object',
+    'embed',
+    'link',
+    'style',
+    'meta',
+    'base'
+  ].join(', ');
+  const QUESTION_STATE_CLASSES = [
+    'check_answer',
+    'check_answer_dx',
+    'cur_answer',
+    'selected',
+    'checked',
+    'active',
+    'is-selected',
+    'right',
+    'wrong',
+    'done',
+    'finished'
+  ];
+  const SIDEBAR_STATE_CLASSES = ['active', 'current', 'redBorder', 'done', 'right', 'wrong', 'selected', 'checked'];
+
+  let prepared = false;
+
+  function cleanFileName(value) {
+    const name = String(value || '')
+      .replace(/[\u0000-\u001f<>:"/\\|?*]+/g, '_')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .replace(/[. ]+$/g, '')
+      .slice(0, 120);
+    return name || '学习通复习页';
+  }
+
+  function isNoise(node) {
+    return !!(node && node.closest && node.closest('#cxr-review-root, .xxt-own-ui, #xxt-panel, [id^="xxt-"], [id^="doubao-ai-"], plasmo-csui, doubao-ai-csui, #dx-sibebar-container'));
+  }
+
+  function findQuestions(doc) {
+    const nodes = Array.from(doc.querySelectorAll(QUESTION_SELECTOR))
+      .filter(node => !isNoise(node));
+    // 保留最内层的题目节点：外层容器（如同时带有 TiMu 类的 #fanyaMarking）不当作单道题。
+    return nodes.filter(node => !nodes.some(other => other !== node && node.contains(other)));
+  }
+
+  function commonAncestor(nodes) {
+    const list = nodes.filter(Boolean);
+    let current = list[0] || null;
+    while (current && !list.every(node => current.contains(node))) current = current.parentElement;
+    return current;
+  }
+
+  function findTitleNode(doc) {
+    const node = doc.querySelector(TITLE_SELECTOR);
+    return node && !isNoise(node) ? node : null;
+  }
+
+  function hasLayoutSize(node) {
+    const rect = node.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  }
+
+  function findAnswerSidebar(doc, questions) {
+    const candidates = [];
+    const usable = node => {
+      if (!node || node === doc.body || node === doc.documentElement) return false;
+      if (isNoise(node)) return false;
+      if (questions.some(question => node.contains(question) || question.contains(node))) return false;
+      if (!hasLayoutSize(node)) return false;
+      const rect = node.getBoundingClientRect();
+      return rect.width >= 110 && rect.height >= 90;
+    };
+    doc.querySelectorAll(SIDEBAR_SELECTOR).forEach(node => {
+      if (usable(node)) candidates.push(node);
+    });
+    Array.from(doc.querySelectorAll('div, aside, section')).forEach(anchor => {
+      const ownText = Array.from(anchor.childNodes)
+        .filter(node => node.nodeType === 3)
+        .map(node => node.textContent)
+        .join('')
+        .trim();
+      if (ownText !== '答题卡') return;
+      let current = anchor.parentElement;
+      for (let depth = 0; current && current !== doc.body && depth < 6; depth += 1, current = current.parentElement) {
+        if (usable(current) && current.querySelectorAll('a, button, li, [class*="num"], [class*="topic"]').length >= 3) {
+          candidates.push(current);
+          break;
+        }
+      }
+    });
+    const unique = candidates.filter((node, index) => candidates.indexOf(node) === index);
+    const questionRect = commonAncestor(questions) ? commonAncestor(questions).getBoundingClientRect() : null;
+    const score = node => {
+      const rect = node.getBoundingClientRect();
+      let value = 0;
+      if (node.matches('.fanyaMarking_right, #rightHeight')) value += 60;
+      if ((node.textContent || '').includes('答题卡')) value += 30;
+      if (node.matches(SIDEBAR_SELECTOR)) value += 20;
+      if (questionRect && rect.left >= questionRect.right - 60) value += 20;
+      if (rect.width >= 120 && rect.width <= 560 && rect.height >= 120 && rect.height <= 1400) value += 10;
+      if (node.querySelectorAll('li, a, button').length >= 3) value += 10;
+      return value;
+    };
+    return unique.sort((left, right) => score(right) - score(left)
+      || left.getBoundingClientRect().width - right.getBoundingClientRect().width)[0] || null;
+  }
+
+  function findContentRoot(doc, questions, titleNode, sidebar) {
+    const fanya = doc.querySelector('#fanyaMarking');
+    if (fanya && !isNoise(fanya) && questions.every(question => fanya.contains(question))) return fanya;
+    const combined = commonAncestor([...questions, titleNode, sidebar].filter(Boolean));
+    if (combined && combined !== doc.body && combined !== doc.documentElement) return combined;
+    const core = commonAncestor([...questions, titleNode].filter(Boolean)) || commonAncestor(questions);
+    if (core && core !== doc.body && core !== doc.documentElement) return core;
+    return null;
+  }
+
+  function pathFrom(root, node) {
+    const path = [];
+    let current = node;
+    while (current && current !== root) {
+      const parent = current.parentElement;
+      if (!parent) return null;
+      path.unshift(Array.from(parent.children).indexOf(current));
+      current = parent;
+    }
+    return current === root ? path : null;
+  }
+
+  function nodeAtPath(root, path) {
+    let current = root;
+    for (const index of path || []) {
+      current = current && current.children[index];
+      if (!current) return null;
+    }
+    return current;
+  }
+
+  function removeCoveredPaths(paths) {
+    return paths
+      .filter(path => Array.isArray(path))
+      .sort((left, right) => left.length - right.length)
+      .filter((path, index, list) => !list.slice(0, index).some(parent =>
+        parent.length <= path.length && parent.every((part, partIndex) => part === path[partIndex])
+      ));
+  }
+
+  function pruneBody(cloneBody, paths) {
+    const kept = removeCoveredPaths(paths);
+    if (!kept.length || kept.some(path => path.length === 0)) return;
+    function walk(node, depth) {
+      if (kept.some(path => path.length === depth)) return;
+      const next = kept.filter(path => path.length > depth);
+      const keepIndexes = new Set(next.map(path => path[depth]));
+      Array.from(node.children).forEach((child, index) => {
+        if (!keepIndexes.has(index)) {
+          child.remove();
+          return;
+        }
+        walk(child, depth + 1);
+      });
+    }
+    walk(cloneBody, 0);
+  }
+
+  function absoluteUrl(value, baseUrl) {
+    const raw = String(value || '').trim();
+    if (!raw || /^(?:data:|blob:|javascript:|mailto:|tel:|#)/i.test(raw)) return raw;
+    try { return new URL(raw, baseUrl).href; } catch (_) { return raw; }
+  }
+
+  function absoluteCssUrls(value, baseUrl) {
+    return String(value || '').replace(/url\(\s*(['"]?)([^)'"]+)\1\s*\)/gi, (match, quote, url) =>
+      `url("${absoluteUrl(url, baseUrl).replace(/"/g, '%22')}")`
+    );
+  }
+
+  function absolutizeSrcset(value, baseUrl) {
+    return String(value || '').split(',').map(entry => {
+      const trimmed = entry.trim();
+      if (!trimmed) return '';
+      const parts = trimmed.split(/\s+/);
+      parts[0] = absoluteUrl(parts[0], baseUrl);
+      return parts.join(' ');
+    }).filter(Boolean).join(', ');
+  }
+
+  function absolutizeResources(doc, baseUrl) {
+    if (!baseUrl) return;
+    doc.querySelectorAll('[src], [href], [poster], [data]').forEach(node => {
+      const tag = node.tagName.toLowerCase();
+      const attrs = [];
+      if (node.hasAttribute('src')) attrs.push('src');
+      if (node.hasAttribute('href') && (tag === 'link' || tag === 'a')) attrs.push('href');
+      if (node.hasAttribute('poster')) attrs.push('poster');
+      if (node.hasAttribute('data') && tag === 'object') attrs.push('data');
+      attrs.forEach(attr => {
+        const value = node.getAttribute(attr);
+        if (!value || value.trim().startsWith('#')) return;
+        node.setAttribute(attr, absoluteUrl(value, baseUrl));
+      });
+    });
+    doc.querySelectorAll('[srcset]').forEach(node => {
+      node.setAttribute('srcset', absolutizeSrcset(node.getAttribute('srcset'), baseUrl));
+    });
+    doc.querySelectorAll('[style]').forEach(node => {
+      const style = node.getAttribute('style');
+      if (style && /url\(/i.test(style)) node.setAttribute('style', absoluteCssUrls(style, baseUrl));
+    });
+    doc.querySelectorAll('style').forEach(node => {
+      if (node.textContent && /url\(/i.test(node.textContent)) {
+        node.textContent = absoluteCssUrls(node.textContent, baseUrl);
+      }
+    });
+  }
+
+  function cleanInlineStyle(node) {
+    const style = node.getAttribute('style');
+    if (!style) return;
+    const declarations = style.split(';').map(item => item.trim()).filter(Boolean);
+    const kept = declarations.filter(item => !/^(?:-webkit-)?user-select\s*:/i.test(item));
+    if (kept.length === declarations.length) return;
+    if (!kept.length) node.removeAttribute('style');
+    else node.setAttribute('style', kept.join('; '));
+  }
+
+  function stripEventAttributes(root) {
+    root.querySelectorAll('*').forEach(node => {
+      Array.from(node.attributes || []).forEach(attr => {
+        if (/^on/i.test(attr.name)) node.removeAttribute(attr.name);
+      });
+    });
+  }
+
+  function isNoiseStyle(node) {
+    const id = String(node.id || '');
+    if (/^(?:cxr|xxt)/i.test(id)) return true;
+    const dataId = String(node.getAttribute('data-id') || '');
+    if (/samantha|vocab|doubao|trancy/i.test(dataId)) return true;
+    const text = String(node.textContent || '');
+    return /xxt-panel|xxt-settings-modal|xxt-own-ui|data-xxt-theme|xxt-schedule|cxr-review-root|\.cxr-dock|doubao-vocabulary|trancy-/i.test(text);
+  }
+
+  // 把 body 里的样式表复制到 head（不移动原节点，避免打乱 body 子节点顺序）；原节点稍后随正文裁剪一起移除。
+  function collectPageStyles(clone, baseUrl) {
+    const head = clone.head;
+    if (!head) return;
+    Array.from(clone.querySelectorAll('link, style')).forEach(node => {
+      if (node.parentElement === head) return;
+      if (node.tagName === 'STYLE') {
+        if (!isNoiseStyle(node)) head.appendChild(node.cloneNode(true));
+        return;
+      }
+      const rel = String(node.getAttribute('rel') || '').toLowerCase();
+      const href = String(node.getAttribute('href') || '').trim();
+      const isStylesheet = rel.split(/\s+/).includes('stylesheet');
+      if (!isStylesheet || !href || /^chrome-extension:/i.test(href) || node.hasAttribute('data-id')) return;
+      if (/^file:/i.test(baseUrl) && href.startsWith('/')) return;
+      head.appendChild(node.cloneNode(false));
+    });
+  }
+
+  function cleanHead(clone) {
+    const head = clone.head;
+    if (!head) return;
+    Array.from(head.children).forEach(node => {
+      const tag = node.tagName;
+      if (tag === 'SCRIPT' || tag === 'NOSCRIPT' || tag === 'TEMPLATE' || tag === 'BASE') {
+        node.remove();
+        return;
+      }
+      if (tag === 'LINK') {
+        const rel = String(node.getAttribute('rel') || '').toLowerCase().trim();
+        if (rel !== 'stylesheet') node.remove();
+        return;
+      }
+      if (tag === 'META') {
+        if (!node.hasAttribute('charset')) node.remove();
+        return;
+      }
+      if (tag === 'STYLE' && isNoiseStyle(node)) node.remove();
+    });
+    if (!head.querySelector('meta[charset]')) {
+      const meta = clone.createElement('meta');
+      meta.setAttribute('charset', 'utf-8');
+      head.insertBefore(meta, head.firstChild);
+    }
+  }
+
+  function cleanRootAttributes(clone) {
+    [clone.documentElement, clone.body].filter(Boolean).forEach(node => {
+      cleanInlineStyle(node);
+      Array.from(node.attributes || []).forEach(attr => {
+        if (/^on/i.test(attr.name)) node.removeAttribute(attr.name);
+      });
+    });
+    if (clone.documentElement) {
+      Array.from(clone.documentElement.classList || []).forEach(name => {
+        if (/^(?:trancy|doubao|xxt|cxr)/i.test(name)) clone.documentElement.classList.remove(name);
+      });
+    }
+  }
+
+  function makeEditor(doc, kind) {
+    const box = doc.createElement('div');
+    box.className = `cxr-offline-editor${kind === 'long' ? ' cxr-offline-editor-long' : ''}`;
+    box.setAttribute('contenteditable', 'true');
+    box.setAttribute('role', 'textbox');
+    box.setAttribute('aria-multiline', 'true');
+    return box;
+  }
+
+  function simplifyEditors(root) {
+    const doc = root.ownerDocument;
+    const containers = Array.from(root.querySelectorAll('.textDIV, .eidtDiv'));
+    containers.forEach(container => {
+      if (container.closest('.cxr-offline-editor')) return;
+      const kind = container.classList.contains('eidtDiv') ? 'long' : 'fill';
+      container.replaceChildren(makeEditor(doc, kind));
+    });
+    // 其他没有包在 .textDIV / .eidtDiv 里的 UEditor：按编辑器控件整体替换掉。
+    Array.from(root.querySelectorAll('.edui-default')).forEach(widget => {
+      if (!widget.isConnected || widget.closest('.cxr-offline-editor')) return;
+      if (!widget.classList.contains('edui-editor') && !widget.querySelector('.edui-editor')) return;
+      const editor = makeEditor(doc, 'long');
+      widget.replaceWith(editor);
+    });
+    root.querySelectorAll('.edui-default, .edui-editor, .edui-toolbar, .edui-editor-iframeholder').forEach(node => node.remove());
+    // 剩下的 textarea（原页面用来暂存作答的隐藏输入）默认清空；未隐藏的才保留为可输入文本框。
+    Array.from(root.querySelectorAll('textarea')).forEach(area => {
+      const style = String(area.getAttribute('style') || '');
+      const hidden = /display\s*:\s*none/i.test(style) || area.hasAttribute('hidden') || area.className.includes('edui');
+      if (hidden) {
+        area.remove();
+        return;
+      }
+      area.removeAttribute('disabled');
+      area.removeAttribute('readonly');
+      area.value = '';
+      area.textContent = '';
+      area.classList.add('cxr-offline-textarea');
+    });
+    // 富文本编辑器可能生成了空白残留的 iframe 包裹层
+    root.querySelectorAll('iframe').forEach(node => {
+      if (node.closest('.cxr-offline-editor')) return;
+      node.remove();
+    });
+  }
+
+  function clearQuestionStates(doc, question) {
+    question.querySelectorAll('input').forEach(input => {
+      const type = String(input.getAttribute('type') || 'text').toLowerCase();
+      if (['hidden', 'submit', 'reset', 'button', 'image', 'file'].includes(type)) {
+        input.remove();
+        return;
+      }
+      input.removeAttribute('disabled');
+      input.removeAttribute('readonly');
+      input.removeAttribute('autofocus');
+      input.removeAttribute('checked');
+      input.removeAttribute('aria-checked');
+      if (type === 'radio' || type === 'checkbox') {
+        try { input.checked = false; } catch (_) {}
+        input.setAttribute('aria-checked', 'false');
+        return;
+      }
+      input.removeAttribute('value');
+      try { input.value = ''; } catch (_) {}
+    });
+    question.querySelectorAll('textarea').forEach(area => {
+      area.removeAttribute('disabled');
+      area.removeAttribute('readonly');
+      area.textContent = '';
+      try { area.value = ''; } catch (_) {}
+    });
+    question.querySelectorAll('select').forEach(select => {
+      select.removeAttribute('disabled');
+      select.querySelectorAll('option[selected]').forEach(option => option.removeAttribute('selected'));
+      if (!Array.from(select.options).some(option => option.value === '')) {
+        const blank = doc.createElement('option');
+        blank.value = '';
+        blank.textContent = '请选择';
+        select.prepend(blank);
+      }
+      try { select.value = ''; select.selectedIndex = 0; } catch (_) {}
+    });
+    question.querySelectorAll('.answerBg, .hoverDiv, .before-after li, .before-after > li, .stem_answer, .stem_answer *').forEach(node => {
+      QUESTION_STATE_CLASSES.forEach(name => node.classList.remove(name));
+      node.removeAttribute('aria-checked');
+      node.removeAttribute('aria-pressed');
+      node.removeAttribute('aria-selected');
+      node.removeAttribute('data-selected');
+      node.removeAttribute('data-checked');
+    });
+    question.querySelectorAll('[aria-checked], [aria-pressed], [aria-selected], [data-selected], [data-checked]').forEach(node => {
+      node.removeAttribute('aria-checked');
+      node.removeAttribute('aria-pressed');
+      node.removeAttribute('aria-selected');
+      node.removeAttribute('data-selected');
+      node.removeAttribute('data-checked');
+    });
+    question.querySelectorAll('[contenteditable]').forEach(node => {
+      if (node.classList.contains('cxr-offline-editor')) return;
+      node.textContent = '';
+      node.removeAttribute('contenteditable');
+    });
+  }
+
+  function clearSidebarState(sidebar) {
+    if (!sidebar) return;
+    const items = Array.from(sidebar.querySelectorAll('li, a, button'));
+    items.forEach(item => {
+      SIDEBAR_STATE_CLASSES.forEach(name => item.classList.remove(name));
+      item.removeAttribute('aria-current');
+      item.removeAttribute('aria-selected');
+    });
+    const listItems = Array.from(sidebar.querySelectorAll('li'));
+    if (listItems.length) listItems[0].classList.add('current');
+  }
+
+  function removeStudentAnswers(root) {
+    root.querySelectorAll(STUDENT_ANSWER_SELECTOR).forEach(node => node.remove());
+  }
+
+  function collectAnswerBlocks(question) {
+    const candidates = Array.from(question.querySelectorAll(ANSWER_SELECTOR));
+    return candidates.filter(node => !candidates.some(other => other !== node && other.contains(node)));
+  }
+
+  function prepareQuestionAnswers(doc, questionNodes) {
+    questionNodes.forEach(question => {
+      question.classList.add('cxr-offline-question');
+      const blocks = collectAnswerBlocks(question).filter(block => {
+        return String(block.textContent || '').trim().length > 0 || !!block.querySelector('img, video, audio');
+      });
+      if (!blocks.length) return;
+      blocks.forEach(block => block.classList.add('cxr-offline-answer'));
+      const button = doc.createElement('button');
+      button.type = 'button';
+      button.className = 'cxr-offline-answer-btn';
+      button.textContent = '查看本题答案';
+      button.setAttribute('data-cxr-offline-answer-toggle', '1');
+      blocks[0].parentNode.insertBefore(button, blocks[0]);
+    });
+  }
+
+  function cleanContentRoot(root) {
+    root.querySelectorAll(NOISE_SELECTOR).forEach(node => {
+      if (!node.isConnected) return;
+      if (root.contains(node)) node.remove();
+    });
+    root.querySelectorAll('form').forEach(form => {
+      form.removeAttribute('action');
+      form.removeAttribute('method');
+      form.removeAttribute('target');
+    });
+    root.querySelectorAll('#tempsave, #saveWork, .completeBtn, .btnSubmit, .submitBtn, .submitLet, input[type="hidden"], input[type="submit"], input[type="reset"], input[type="button"], input[type="image"]')
+      .forEach(node => node.remove());
+    root.querySelectorAll('a[href^="javascript:"]').forEach(node => node.removeAttribute('href'));
+  }
+
+  function offlineRuntime() {
+    'use strict';
+    var NOISE = '#cxr-review-root, .xxt-own-ui, #xxt-panel, [id^="xxt-"], plasmo-csui, doubao-ai-csui, doubao-ai-vocabruary-popup-card, #dx-sibebar-container, #edui_fixedlayer';
+    function removeNoise() {
+      try {
+        document.querySelectorAll(NOISE).forEach(function (node) { node.remove(); });
+      } catch (_) {}
+    }
+    function isFilePage() {
+      return location.protocol === 'file:';
+    }
+    function questions() {
+      return Array.prototype.slice.call(document.querySelectorAll('.cxr-offline-question'));
+    }
+    function sidebarItems() {
+      var bar = document.querySelector('.cxr-offline-sidebar');
+      return bar ? Array.prototype.slice.call(bar.querySelectorAll('li')) : [];
+    }
+    function itemForQuestion(question) {
+      var items = sidebarItems();
+      if (!items.length) return null;
+      var qid = question.getAttribute('data') || String(question.id || '').replace(/^question/, '');
+      if (qid) {
+        for (var i = 0; i < items.length; i += 1) {
+          if (items[i].getAttribute('data') === qid) return items[i];
+        }
+      }
+      var index = questions().indexOf(question);
+      return index >= 0 ? items[index] || null : null;
+    }
+    function hasAnswer(question) {
+      if (question.querySelector('.cxr-offline-picked')) return true;
+      var editors = question.querySelectorAll('.cxr-offline-editor');
+      for (var i = 0; i < editors.length; i += 1) {
+        if (String(editors[i].textContent || '').trim()) return true;
+      }
+      var fields = question.querySelectorAll('textarea, input[type="text"], input:not([type])');
+      for (var j = 0; j < fields.length; j += 1) {
+        if (String(fields[j].value || '').trim()) return true;
+      }
+      var selects = question.querySelectorAll('select');
+      for (var k = 0; k < selects.length; k += 1) {
+        if (selects[k].value) return true;
+      }
+      return false;
+    }
+    function setCurrent(item) {
+      sidebarItems().forEach(function (node) { node.classList.remove('current'); });
+      if (item) item.classList.add('current');
+    }
+    function syncQuestion(question) {
+      var item = itemForQuestion(question);
+      if (!item) return;
+      item.classList.toggle('active', hasAnswer(question));
+      setCurrent(item);
+    }
+    function markRow(row) {
+      var question = row.closest('.cxr-offline-question');
+      if (!question) return;
+      var multiple = !!question.querySelector('.num_option_dx, input[type="checkbox"]')
+        || /多选/.test((question.getAttribute('typename') || '') + ' ' + ((question.querySelector('.colorShallow') || {}).textContent || ''));
+      if (!multiple) {
+        var wasPicked = row.classList.contains('cxr-offline-picked');
+        question.querySelectorAll('.cxr-offline-picked, .cxr-offline-picked-block').forEach(function (node) {
+          node.classList.remove('cxr-offline-picked');
+          node.classList.remove('cxr-offline-picked-block');
+          node.removeAttribute('aria-checked');
+        });
+        if (!wasPicked) {
+          row.classList.add('cxr-offline-picked');
+          if (!row.querySelector('.num_option, .num_option_dx')) row.classList.add('cxr-offline-picked-block');
+          row.setAttribute('aria-checked', 'true');
+        }
+      } else {
+        var on = row.classList.toggle('cxr-offline-picked');
+        if (on) {
+          if (!row.querySelector('.num_option, .num_option_dx')) row.classList.add('cxr-offline-picked-block');
+          row.setAttribute('aria-checked', 'true');
+        } else {
+          row.classList.remove('cxr-offline-picked-block');
+          row.removeAttribute('aria-checked');
+        }
+      }
+      syncQuestion(question);
+    }
+    function updateToggle(button) {
+      var collapsed = document.body.classList.contains('cxr-offline-sidebar-collapsed');
+      button.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+      button.setAttribute('aria-label', collapsed ? '展开侧边栏' : '收起侧边栏');
+      button.title = collapsed ? '展开侧边栏' : '收起侧边栏';
+      var arrow = button.querySelector('.cxr-offline-sidebar-toggle-arrow');
+      var label = button.querySelector('.cxr-offline-sidebar-toggle-text');
+      if (arrow) arrow.textContent = collapsed ? '‹' : '›';
+      if (label) label.textContent = collapsed ? '展开' : '收起';
+    }
+    function scrollToQuestion(index) {
+      var list = questions();
+      var target = list[index];
+      if (!target) return;
+      target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      var items = sidebarItems();
+      if (items[index]) setCurrent(items[index]);
+    }
+    function init() {
+      removeNoise();
+      var tip = document.querySelector('.cxr-offline-save-tip');
+      if (isFilePage() && tip && tip.parentNode) tip.parentNode.removeChild(tip);
+      var toggle = document.querySelector('.cxr-offline-sidebar-toggle');
+      if (toggle) updateToggle(toggle);
+      if (!isFilePage() && typeof MutationObserver === 'function') {
+        var observer = new MutationObserver(function () { removeNoise(); });
+        observer.observe(document.body, { childList: true });
+        setTimeout(function () { observer.disconnect(); removeNoise(); }, 4000);
+      }
+      document.addEventListener('submit', function (event) { event.preventDefault(); });
+      document.addEventListener('click', function (event) {
+        var target = event.target;
+        if (!target || !target.closest) return;
+        var answerButton = target.closest('[data-cxr-offline-answer-toggle]');
+        if (answerButton) {
+          var owner = answerButton.closest('.cxr-offline-question');
+          if (!owner) return;
+          var opened = owner.classList.toggle('is-answer-open');
+          answerButton.textContent = opened ? '收起本题答案' : '查看本题答案';
+          event.preventDefault();
+          return;
+        }
+        var sideToggle = target.closest('.cxr-offline-sidebar-toggle');
+        if (sideToggle) {
+          document.body.classList.toggle('cxr-offline-sidebar-collapsed');
+          updateToggle(sideToggle);
+          event.preventDefault();
+          return;
+        }
+        if (target.closest('.cxr-offline-save-tip')) {
+          if (target.closest('[data-cxr-offline-restore]')) location.reload();
+          return;
+        }
+        var sideItem = target.closest('.cxr-offline-sidebar li');
+        if (sideItem) {
+          var number = parseInt(String(sideItem.textContent || '').replace(/\s+/g, ''), 10);
+          if (number > 0) {
+            scrollToQuestion(number - 1);
+            event.preventDefault();
+          }
+          return;
+        }
+        var row = target.closest('.answerBg, .hoverDiv, .before-after > li');
+        if (row && row.closest('.cxr-offline-question')) markRow(row);
+      });
+      document.addEventListener('input', function (event) {
+        var target = event.target;
+        if (!target || !target.closest) return;
+        var owner = target.closest('.cxr-offline-question');
+        if (owner) syncQuestion(owner);
+      });
+      document.addEventListener('change', function (event) {
+        var target = event.target;
+        if (!target || !target.closest) return;
+        var owner = target.closest('.cxr-offline-question');
+        if (owner) syncQuestion(owner);
+      });
+      var ticking = false;
+      window.addEventListener('scroll', function () {
+        if (ticking) return;
+        ticking = true;
+        var run = function () {
+          ticking = false;
+          var list = questions();
+          if (!list.length) return;
+          var activeIndex = -1;
+          for (var i = 0; i < list.length; i += 1) {
+            if (list[i].getBoundingClientRect().bottom > 120) {
+              activeIndex = i;
+              break;
+            }
+          }
+          if (activeIndex >= 0) {
+            var items = sidebarItems();
+            if (items[activeIndex] && !items[activeIndex].classList.contains('current')) setCurrent(items[activeIndex]);
+          }
+        };
+        if (window.requestAnimationFrame) window.requestAnimationFrame(run);
+        else setTimeout(run, 30);
+      }, { passive: true });
+    }
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+    else init();
+  }
+
+  const OFFLINE_CSS = `
+    .cxr-offline-question{position:relative}
+    .cxr-offline-question [class*="num_option"]{box-sizing:border-box}
+    .cxr-offline-question .cxr-offline-picked .num_option,
+    .cxr-offline-question .cxr-offline-picked .num_option_dx,
+    .cxr-offline-question .cxr-offline-picked > .num_option,
+    .cxr-offline-question .cxr-offline-picked > .num_option_dx{background:#3a8bff!important;border-color:#3a8bff!important;color:#fff!important}
+    .cxr-offline-question .cxr-offline-picked-block{background:#eef4ff!important;box-shadow:inset 0 0 0 1px #3a8bff!important;border-radius:6px}
+    .cxr-offline-editor{box-sizing:border-box;width:100%;min-height:56px;padding:8px 10px;border:1px solid #d7dbe3;border-radius:3px;background:#fff;color:#333;font:14px/1.6 system-ui,"Microsoft YaHei",sans-serif;outline:none;white-space:pre-wrap;word-break:break-word;overflow:auto;cursor:text}
+    .cxr-offline-editor-long{min-height:150px}
+    .cxr-offline-editor:focus{border-color:#3a8bff;box-shadow:0 0 0 2px rgba(58,139,255,.14)}
+    .cxr-offline-textarea{box-sizing:border-box;width:100%;min-height:56px;padding:8px 10px;border:1px solid #d7dbe3;border-radius:3px;background:#fff;color:#333;font:14px/1.6 system-ui,"Microsoft YaHei",sans-serif;resize:vertical}
+    .cxr-offline-answer-btn{display:inline-flex;align-items:center;margin:10px 0 6px;padding:5px 12px;border:1px solid #b9cdf7;border-radius:7px;background:#eef4ff;color:#285dc7;font:600 13px/1.4 system-ui,"Microsoft YaHei",sans-serif;cursor:pointer}
+    .cxr-offline-answer-btn:hover{background:#dfeaff}
+    .cxr-offline-answer{display:none!important}
+    .cxr-offline-question.is-answer-open>.cxr-offline-answer,
+    .cxr-offline-question.is-answer-open .cxr-offline-answer{display:block!important}
+    .cxr-offline-sidebar-toggle{position:fixed;right:0;top:50%;transform:translateY(-50%);z-index:2147483000;display:flex;flex-direction:column;align-items:center;gap:4px;width:34px;padding:10px 0;border:1px solid #c8d6ee;border-right:0;border-radius:12px 0 0 12px;background:#fff;color:#315baf;box-shadow:0 4px 18px rgba(30,66,115,.18);cursor:pointer;font-family:system-ui,"Microsoft YaHei",sans-serif}
+    .cxr-offline-sidebar-toggle:hover{background:#eef4ff}
+    .cxr-offline-sidebar-toggle-arrow{font-size:20px;font-weight:700;line-height:1;font-family:system-ui,sans-serif}
+    .cxr-offline-sidebar-toggle-text{font-size:12px;line-height:1;letter-spacing:2px;writing-mode:vertical-rl}
+    body.cxr-offline-sidebar-collapsed .cxr-offline-sidebar{display:none!important}
+    .cxr-offline-save-tip{position:fixed;left:50%;bottom:24px;z-index:2147483001;width:min(780px,92vw);transform:translateX(-50%);padding:14px 18px 12px;border:1px solid #b9cdf7;border-radius:12px;background:#fff;color:#17335c;box-shadow:0 10px 36px rgba(16,44,86,.22);font:14px/1.7 system-ui,"Microsoft YaHei",sans-serif}
+    .cxr-offline-save-tip strong{display:block;margin-bottom:4px;color:#194997;font-size:15px}
+    .cxr-offline-save-tip b{color:#1749a8}
+    .cxr-offline-save-actions{margin-top:8px;display:flex;justify-content:flex-end}
+    .cxr-offline-save-actions button{padding:5px 12px;border:1px solid #c8d6ee;border-radius:7px;background:#f5f8ff;color:#2b5bb5;font:13px/1.4 system-ui,"Microsoft YaHei",sans-serif;cursor:pointer}
+    .cxr-offline-save-actions button:hover{background:#e7efff}
+  `;
+
+  function addOfflineUi(doc, title, sidebar) {
+    const style = doc.createElement('style');
+    style.setAttribute('data-cxr-offline-style', '1');
+    style.textContent = OFFLINE_CSS;
+    (doc.head || doc.documentElement).appendChild(style);
+
+    const tip = doc.createElement('div');
+    tip.className = 'cxr-offline-save-tip';
+    tip.setAttribute('role', 'status');
+    const tipTitle = doc.createElement('strong');
+    tipTitle.textContent = '已整理成空白复习页，按 Ctrl+S 保存';
+    const tipText = doc.createElement('div');
+    const nameBold = doc.createElement('b');
+    nameBold.textContent = title;
+    const htmlBold = doc.createElement('b');
+    htmlBold.textContent = `${title}.html`;
+    const filesBold = doc.createElement('b');
+    filesBold.textContent = `${title}_files`;
+    tipText.append(
+      doc.createTextNode('保存类型选“网页，全部”，文件名用“'),
+      nameBold,
+      doc.createTextNode('”。保存后会得到 '),
+      htmlBold,
+      doc.createTextNode(' 和 '),
+      filesBold,
+      doc.createTextNode(' 文件夹：两个都要保留，必须放在同一个目录，打开 HTML 就能直接复习。')
+    );
+    const actions = doc.createElement('div');
+    actions.className = 'cxr-offline-save-actions';
+    const restore = doc.createElement('button');
+    restore.type = 'button';
+    restore.setAttribute('data-cxr-offline-restore', '1');
+    restore.textContent = '恢复原页面';
+    actions.appendChild(restore);
+    tip.append(tipTitle, tipText, actions);
+    doc.body.prepend(tip);
+
+    if (sidebar) {
+      sidebar.classList.add('cxr-offline-sidebar');
+      if (!sidebar.id) sidebar.id = 'cxr-offline-sidebar';
+      const toggle = doc.createElement('button');
+      toggle.type = 'button';
+      toggle.className = 'cxr-offline-sidebar-toggle';
+      toggle.setAttribute('aria-controls', sidebar.id);
+      toggle.setAttribute('aria-expanded', 'true');
+      toggle.setAttribute('aria-label', '收起侧边栏');
+      toggle.title = '收起侧边栏';
+      const arrow = doc.createElement('span');
+      arrow.className = 'cxr-offline-sidebar-toggle-arrow';
+      arrow.setAttribute('aria-hidden', 'true');
+      arrow.textContent = '›';
+      const label = doc.createElement('span');
+      label.className = 'cxr-offline-sidebar-toggle-text';
+      label.textContent = '收起';
+      toggle.append(arrow, label);
+      doc.body.appendChild(toggle);
+    }
+
+    const runtime = doc.createElement('script');
+    runtime.setAttribute('data-cxr-offline-runtime', '1');
+    runtime.textContent = `(${offlineRuntime.toString()})();`;
+    doc.body.appendChild(runtime);
+  }
+
+  function buildOfflineDocument(sourceDoc, options = {}) {
+    const questions = findQuestions(sourceDoc);
+    if (!questions.length) throw new Error('当前页面没有识别到可直接保存的作业或考试内容');
+    const titleNode = findTitleNode(sourceDoc);
+    const sidebar = findAnswerSidebar(sourceDoc, questions);
+    const contentRoot = findContentRoot(sourceDoc, questions, titleNode, sidebar);
+    if (!contentRoot) throw new Error('无法确定作业或考试的正文区域');
+
+    const title = cleanFileName(options.title || (titleNode && titleNode.textContent) || sourceDoc.title);
+    const baseUrl = options.baseUrl || sourceDoc.baseURI || (sourceDoc.location && sourceDoc.location.href) || (global.location && global.location.href) || '';
+    const win = sourceDoc.defaultView;
+    const rootRect = contentRoot.getBoundingClientRect ? contentRoot.getBoundingClientRect() : { top: 0 };
+    const originalTop = Math.round(Number(rootRect.top || 0) + (win && Number(win.scrollY) || 0));
+
+    const keepRoots = [contentRoot];
+    if (sidebar && !contentRoot.contains(sidebar)) keepRoots.push(sidebar);
+    const bodyPaths = keepRoots.map(node => pathFrom(sourceDoc.body, node));
+
+    const clone = sourceDoc.cloneNode(true);
+    collectPageStyles(clone, baseUrl);
+    const keptNodes = keepRoots.map((node, index) => bodyPaths[index] ? nodeAtPath(clone.body, bodyPaths[index]) : null).filter(Boolean);
+    pruneBody(clone.body, bodyPaths);
+    Array.from(clone.documentElement.children).forEach(node => {
+      if (node !== clone.head && node !== clone.body) node.remove();
+    });
+    cleanHead(clone);
+    cleanRootAttributes(clone);
+
+    const cloneRoot = keptNodes[0] || null;
+    if (!cloneRoot) throw new Error('无法确定作业或考试的正文区域');
+    const resolvedSidebar = sidebar
+      ? (keepRoots.length > 1 ? keptNodes[1] || null : nodeAtPath(cloneRoot, pathFrom(contentRoot, sidebar)))
+      : null;
+
+    // 标题
+    let titleElement = clone.querySelector('title');
+    if (!titleElement) {
+      titleElement = clone.createElement('title');
+      clone.head.appendChild(titleElement);
+    }
+    titleElement.textContent = title;
+
+    // 只处理正文里的非内容元素和作答状态
+    cleanContentRoot(cloneRoot);
+    simplifyEditors(cloneRoot);
+    removeStudentAnswers(cloneRoot);
+    const cloneQuestions = findQuestions(clone);
+    cloneQuestions.forEach(question => clearQuestionStates(clone, question));
+    if (resolvedSidebar) clearSidebarState(resolvedSidebar);
+    prepareQuestionAnswers(clone, cloneQuestions);
+    stripEventAttributes(clone);
+    clone.querySelectorAll('[style]').forEach(cleanInlineStyle);
+    absolutizeResources(clone, baseUrl);
+    addOfflineUi(clone, title, resolvedSidebar);
+
+    // 保持原页面里正文距离视口顶部的留白（去掉顶部栏后仍与原页对齐）
+    if (cloneRoot.parentElement === clone.body && originalTop > 0) {
+      cloneRoot.style.marginTop = `${originalTop}px`;
+    }
+
+    return {
+      title,
+      questionCount: cloneQuestions.length,
+      hasSidebar: !!resolvedSidebar,
+      html: '<!doctype html>\n' + clone.documentElement.outerHTML
+    };
+  }
+
+  function prepareOfflinePage(targetDoc, options = {}) {
+    const result = buildOfflineDocument(targetDoc, options);
+    targetDoc.open();
+    targetDoc.write(result.html);
+    targetDoc.close();
+    prepared = true;
+    return {
+      prepared: true,
+      title: result.title,
+      questionCount: result.questionCount,
+      hasSidebar: result.hasSidebar
+    };
+  }
+
+  global.CxrOfflinePage = {
+    buildOfflineDocument,
+    prepareOfflinePage,
+    cleanFileName,
+    isPrepared: () => prepared
+  };
+})();
+
+(function () {
+  'use strict';
+
   const core = globalThis.CxrReviewCore;
   if (!core || isInIframe) return;
 
@@ -19474,6 +20399,43 @@ Typr["U"] = {
       return false;
     }
   }
+
+  function cxrPrepareOfflinePage() {
+    if (!globalThis.CxrOfflinePage || typeof globalThis.CxrOfflinePage.prepareOfflinePage !== 'function') {
+      throw new Error('离线复习页模块没有加载');
+    }
+    return globalThis.CxrOfflinePage.prepareOfflinePage(document, {
+      title: cxrFindTitle({})
+    });
+  }
+
+  let cxrOfflineShortcutBound = false;
+
+  function cxrBindOfflineShortcut() {
+    if (cxrOfflineShortcutBound) return;
+    cxrOfflineShortcutBound = true;
+    document.addEventListener('keydown', event => {
+      if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return;
+      if (String(event.key || '').toLowerCase() !== 's') return;
+      if (event.isComposing) return;
+      try {
+        if (globalThis.CxrOfflinePage && globalThis.CxrOfflinePage.isPrepared()) {
+          try { event.stopImmediatePropagation(); } catch (_) {}
+          return;
+        }
+      } catch (_) {}
+      try {
+        // 不阻止浏览器默认的“另存为”：先把当前页同步整理成空白复习页，浏览器随后保存的就是整理后的页面和文件名。
+        const result = cxrPrepareOfflinePage();
+        if (result && result.prepared) {
+          // 整理成功后不再让页面自己的快捷键逻辑（例如原脚本自定义导出快捷键）拦截这次 Ctrl+S。
+          try { event.stopImmediatePropagation(); } catch (_) {}
+        }
+      } catch (_) {}
+    }, true);
+  }
+
+  cxrBindOfflineShortcut();
 
   function cxrCloseReviewTab() {
     try { window.close(); } catch (_) {}
@@ -19843,6 +20805,7 @@ Typr["U"] = {
       storageRead: cxrReadLibraryRaw,
       storageWrite: cxrWriteLibraryRaw,
       extractExam: cxrExtractExamForReview,
+      prepareOfflinePage: cxrPrepareOfflinePage,
       dockStorageRead: () => cxrReadStorageRaw(CXR_DOCK_POSITION_KEY),
       dockStorageWrite: serialized => cxrWriteStorageRaw(CXR_DOCK_POSITION_KEY, serialized)
     };
