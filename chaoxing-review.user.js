@@ -2,7 +2,7 @@
 // @name         学习通题目导出-本地复习版
 // @namespace    local.chaoxing-review
 // @license      GPL-3.0
-// @version      1.17.1
+// @version      1.18.0
 // @run-at       document-start
 // @description  学习通考试与作业复习：保留本地复习库；按 Ctrl+S 把当前作业/考试保存为空白离线复习页（只含题目内容、默认未作答）；复习库可选择本地文件夹作为根目录，像文件管理器一样读取目录结构、新建/移动文件夹和 HTML，点条目直接打开复习。
 // @homepageURL  https://github.com/w-java123/chaoxing-review
@@ -17458,6 +17458,7 @@ Typr["U"] = {
       dockStorageWrite: () => true,
       localPrefsRead: () => '',
       localPrefsWrite: () => true,
+      requireLocalDirectory: false,
       ...userOptions
     };
     const localFs = global.CxrLocalFs || null;
@@ -17551,7 +17552,9 @@ Typr["U"] = {
         dockOffline.disabled = offlineBusy;
         dockOffline.title = localMode && localRootName
           ? `把当前页保存成空白离线复习页（按 Ctrl+S 也可以），直接保存到本地文件夹“${localPathLabel(localDefaultPath)}”`
-          : '把当前页保存成空白离线复习页（按 Ctrl+S 也可以），自动存进复习库的文件夹';
+          : (options.requireLocalDirectory
+            ? '先到复习库选择本地目录作为根目录，之后按 Ctrl+S 或点这里会把当前页保存成空白离线复习页并直接存进该本地文件夹'
+            : '把当前页保存成空白离线复习页（按 Ctrl+S 也可以），自动存进复习库的文件夹');
       }
       if (dockOfflineLabel) dockOfflineLabel.textContent = offlineBusy ? '正在保存…' : '保存复习页';
       dockAdd.disabled = addBusy;
@@ -18213,7 +18216,6 @@ Typr["U"] = {
         const toolsHtml = `
           <button type="button" class="cxr-btn" data-cxr-action="pick-local-dir" title="点击更换本地目录">本地目录：${escapeHtml(localRootName)}</button>
           <button type="button" class="cxr-btn" data-cxr-action="refresh-local" title="重新读取本地目录结构和 HTML">刷新</button>
-          <button type="button" class="cxr-btn" data-cxr-action="local-use-virtual" title="切回浏览器内置复习库（浏览器里原来的文件夹和离线页仍然保留）">改用浏览器存储</button>
           ${localCloseButtonHtml()}`;
         return renderLibraryShell({
           subtitle: '本地文件夹 · 正在读取目录',
@@ -18233,7 +18235,6 @@ Typr["U"] = {
       const toolsHtml = `
         <button type="button" class="cxr-btn" data-cxr-action="pick-local-dir" title="点击更换本地目录">本地目录：${escapeHtml(localRootName)}</button>
         <button type="button" class="cxr-btn" data-cxr-action="refresh-local" title="重新读取本地目录结构和 HTML">刷新</button>
-        <button type="button" class="cxr-btn" data-cxr-action="local-use-virtual" title="切回浏览器内置复习库（浏览器里原来的文件夹和离线页仍然保留）">改用浏览器存储</button>
         <label class="cxr-default-picker" title="在考试页面按 Ctrl+S 保存时，HTML 默认放进这个文件夹">
           <span>新考试默认加入</span>
           <select data-cxr-role="local-default-folder" aria-label="新考试默认加入本地文件夹">${localFolderOptionsHtml(localDefaultPath)}</select>
@@ -18265,7 +18266,6 @@ Typr["U"] = {
       const toolsHtml = `
         <button type="button" class="cxr-btn cxr-btn-primary" data-cxr-action="local-request-permission">重新授权本地目录</button>
         <button type="button" class="cxr-btn" data-cxr-action="pick-local-dir">更换目录</button>
-        <button type="button" class="cxr-btn" data-cxr-action="local-use-virtual">改用浏览器存储</button>
         ${localCloseButtonHtml()}`;
       return renderLibraryShell({
         subtitle: '本地文件夹 · 等待浏览器授权',
@@ -18280,8 +18280,30 @@ Typr["U"] = {
             <div class="cxr-q-actions" style="justify-content:center">
               <button type="button" class="cxr-btn cxr-btn-primary" data-cxr-action="local-request-permission">重新授权访问本地目录</button>
               <button type="button" class="cxr-btn" data-cxr-action="pick-local-dir">更换目录</button>
-              <button type="button" class="cxr-btn" data-cxr-action="local-use-virtual">改用浏览器存储</button>
             </div>
+          </div>`
+      });
+    }
+
+    function renderLocalSetupMarkup() {
+      const toolsHtml = `
+        <button type="button" class="cxr-btn cxr-btn-primary" data-cxr-action="pick-local-dir">选择本地目录</button>
+        ${localCloseButtonHtml()}`;
+      const unsupportedTip = localSupported
+        ? ''
+        : '<p>当前浏览器不支持选择本地文件夹，请使用 Chrome 或 Edge 桌面版。</p>';
+      return renderLibraryShell({
+        subtitle: '本地文件夹 · 必须先选择根目录，不使用浏览器旧复习库位置',
+        toolsHtml,
+        breadcrumbsHtml: '<span class="cxr-crumb is-current">尚未选择本地目录</span>',
+        summaryHtml: '请选择一个本地文件夹作为复习库根目录',
+        bodyHtml: `
+          <div class="cxr-empty">
+            <span class="cxr-empty-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M3 7.5A2.5 2.5 0 0 1 5.5 5H10l2 2h6.5A2.5 2.5 0 0 1 21 9.5v8A2.5 2.5 0 0 1 18.5 20h-13A2.5 2.5 0 0 1 3 17.5z"/></svg></span>
+            <h3>先选择一个本地文件夹作为根目录</h3>
+            <p>复习库不再使用浏览器里的旧位置。请点击「选择本地目录」，选择一个本地文件夹（例如“大三（上）期末复习题”）作为根目录；之后在考试/作业页面按 Ctrl+S（或点“保存复习页”），离线 HTML 会直接保存到这个本地根目录（或“新考试默认加入”选中的子文件夹）里，列表也直接读取这里的目录结构和 HTML。</p>
+            ${unsupportedTip}
+            <button type="button" class="cxr-btn cxr-btn-primary" data-cxr-action="pick-local-dir">选择本地目录</button>
           </div>`
       });
     }
@@ -18289,6 +18311,7 @@ Typr["U"] = {
     function renderLibraryMarkup() {
       if (!localMode && localNeedsPermission) return renderLocalPermissionMarkup();
       if (localMode) return renderLocalLibraryMarkup();
+      if (options.requireLocalDirectory) return renderLocalSetupMarkup();
       const contents = listFolderContents(library, currentFolderId);
       const stats = folderStats(library, currentFolderId);
       const totalQuestions = library.exams.reduce((sum, exam) => sum + examQuestionCount(exam), 0);
@@ -18693,24 +18716,102 @@ Typr["U"] = {
       }
     }
 
+    async function resolveLocalSaveRoot() {
+      if (!localFs || typeof localFs.isSupported !== 'function' || !localFs.isSupported()) {
+        return { ok: false, reason: 'unsupported' };
+      }
+      let handle = null;
+      try {
+        const restored = await localFs.restoreRootHandle();
+        if (restored && restored.handle) handle = restored.handle;
+      } catch (_) {}
+      if (!handle && localMode && localRootHandle) handle = localRootHandle;
+      if (!handle) {
+        localRootHandle = null;
+        localRootName = '';
+        localMode = false;
+        localNeedsPermission = false;
+        localFolder = null;
+        localAllFolders = [];
+        localDefaultPath = [];
+        if (view === 'library') render();
+        else renderDock();
+        return { ok: false, reason: 'missing' };
+      }
+      let permission = 'granted';
+      if (typeof localFs.queryRootPermission === 'function') {
+        try { permission = await localFs.queryRootPermission(handle); } catch (_) { permission = 'prompt'; }
+      }
+      if (permission !== 'granted' && typeof localFs.requestRootPermission === 'function') {
+        try {
+          if (await localFs.requestRootPermission(handle)) permission = 'granted';
+        } catch (_) {}
+      }
+      if (permission !== 'granted') {
+        localRootHandle = handle;
+        localRootName = handle.name || '本地文件夹';
+        localNeedsPermission = true;
+        localMode = false;
+        if (view === 'library') render();
+        else renderDock();
+        return { ok: false, reason: 'permission' };
+      }
+      try {
+        await activateLocalRoot(handle, { loadFolder: view === 'library' });
+      } catch (error) {
+        if (isLocalPermissionError(error)) {
+          localRootHandle = handle;
+          localRootName = handle.name || '本地文件夹';
+          localNeedsPermission = true;
+          localMode = false;
+          if (view === 'library') render();
+          else renderDock();
+          return { ok: false, reason: 'permission' };
+        }
+        return { ok: false, reason: 'error', error };
+      }
+      if (view === 'library') render();
+      else renderDock();
+      return { ok: true, handle };
+    }
+
     async function saveOfflinePage() {
       if (offlineBusy) return null;
-      if (typeof options.buildOfflinePage !== 'function' || (typeof options.writeOfflinePage !== 'function' && !localSupported)) {
+      if (typeof options.buildOfflinePage !== 'function') {
+        toast('当前脚本没有接入离线复习页功能', 'error');
+        return null;
+      }
+      if (!options.requireLocalDirectory && typeof options.writeOfflinePage !== 'function' && !localSupported) {
         toast('当前脚本没有接入离线复习页功能', 'error');
         return null;
       }
       offlineBusy = true;
       refreshDock();
       try {
-        if (localFs && typeof localFs.isSupported === 'function' && localFs.isSupported()) {
+        const requiresLocal = !!options.requireLocalDirectory;
+        let localRoot = null;
+        if (requiresLocal) {
+          if (!localFs) {
+            toast('当前脚本没有接入本地目录功能', 'error');
+            return null;
+          }
+          const resolved = await resolveLocalSaveRoot();
+          if (!resolved.ok) {
+            if (resolved.reason === 'unsupported') {
+              toast('当前浏览器不支持选择本地目录，请使用 Chrome 或 Edge 桌面版', 'warning', 5400);
+            } else if (resolved.reason === 'permission') {
+              toast('本地目录还没有授权：请先打开复习库点“重新授权本地目录”，再回来按 Ctrl+S 保存', 'warning', 5600);
+            } else if (resolved.reason === 'missing') {
+              toast('必须先选择本地目录：请打开复习库，点“选择本地目录”选一个本地文件夹作为根目录，再回来按 Ctrl+S 保存', 'warning', 5800);
+            } else {
+              toast(`保存复习页失败：${localErrorMessage(resolved.error)}`, 'error', 5600);
+            }
+            return null;
+          }
+          localRoot = resolved.handle;
+        } else if (localFs && typeof localFs.isSupported === 'function' && localFs.isSupported()) {
           if (!localInitPromise) initLocalLibrary();
           try { await localInitPromise; } catch (_) {}
-          if (localNeedsPermission && localRootHandle && typeof localFs.requestRootPermission === 'function') {
-            const granted = await localFs.requestRootPermission(localRootHandle);
-            if (granted) {
-              try { await activateLocalRoot(localRootHandle, { loadFolder: view === 'library' }); } catch (_) {}
-            }
-          }
         }
         const now = options.now();
         const sourceInfo = currentSourceInfo();
@@ -18720,6 +18821,35 @@ Typr["U"] = {
         const buildContext = { savedAt: now, sourceUrl, sourceKey, extractionSource };
         const built = await options.buildOfflinePage(buildContext);
         if (!built || !built.html) throw new Error('没有生成离线复习页');
+        if (requiresLocal) {
+          const savedLocal = await localFs.saveExamHtml(localRoot, built.html, {
+            title: built.title,
+            sourceUrl,
+            sourceKey,
+            defaultPath: localDefaultPath
+          });
+          lastAddedLocalExam = {
+            title: built.title,
+            folderPath: savedLocal.folderPath.slice(),
+            fileName: savedLocal.fileName
+          };
+          if (view === 'library') {
+            try { await refreshLocalState({ renderAfter: true }); } catch (_) { render(); }
+          } else {
+            renderDock();
+          }
+          let localMessage = `已保存到本地文件夹：${savedLocal.folderLabel} / ${savedLocal.fileName}，到复习库点开即可复习`;
+          const failedAssetsLocal = Number(built.failedAssets || 0);
+          if (failedAssetsLocal > 0) localMessage += `（${failedAssetsLocal} 个外部资源未能内嵌，已保留原链接）`;
+          toast(localMessage, 'success', 5600);
+          return {
+            title: built.title,
+            folderLabel: savedLocal.folderLabel,
+            folderPath: savedLocal.folderPath,
+            fileName: savedLocal.fileName,
+            mode: 'local'
+          };
+        }
         if (localMode && localRootHandle && localFs) {
           const savedLocal = await localFs.saveExamHtml(localRootHandle, built.html, {
             title: built.title,
@@ -18779,11 +18909,6 @@ Typr["U"] = {
         if (view === 'library') render();
         const folderLabel = folderPathLabel(library, result.exam.folderId);
         let message = `已保存到复习库：${folderLabel} / ${result.exam.title}，到复习库点开即可复习`;
-        if (localNeedsPermission && localFs) {
-          message += '；本地目录尚未授权，已先存到浏览器复习库，到复习库点“重新授权本地目录”后可保存到本地文件夹';
-        } else if (localSupported && localFs) {
-          message += '；到复习库点“选择本地目录”，之后按 Ctrl+S 会直接保存到本地文件夹';
-        }
         const failedAssets = Number(built.failedAssets || 0);
         if (failedAssets > 0) message += `（${failedAssets} 个外部资源未能内嵌，已保留原链接）`;
         toast(message, 'success', 5200);
@@ -18791,7 +18916,7 @@ Typr["U"] = {
       } catch (error) {
         if (isLocalPermissionError(error)) markLocalPermissionLost();
         if (view === 'library') render();
-        const message = localMode || localNeedsPermission
+        const message = localMode || localNeedsPermission || options.requireLocalDirectory
           ? `保存复习页失败：${localErrorMessage(error)}`
           : `保存复习页失败：${error && error.message ? error.message : error}`;
         toast(message, 'error', 5600);
@@ -18941,23 +19066,6 @@ Typr["U"] = {
         } catch (error) {
           toast(`连接本地目录失败：${localErrorMessage(error)}`, 'error', 5200);
         }
-        return;
-      }
-      if (action === 'local-use-virtual') {
-        if (localFs && typeof localFs.clearRootHandle === 'function') {
-          try { await localFs.clearRootHandle(); } catch (_) {}
-        }
-        localMode = false;
-        localNeedsPermission = false;
-        localRootHandle = null;
-        localRootName = '';
-        localFolder = null;
-        localAllFolders = [];
-        localDefaultPath = [];
-        localInitPromise = Promise.resolve(false);
-        loadLibrary();
-        if (view === 'library') render();
-        toast('已改用浏览器存储，本地目录不再连接', 'info', 4200);
         return;
       }
       if (action === 'refresh-local') {
@@ -23089,7 +23197,8 @@ Typr["U"] = {
       dockStorageRead: () => cxrReadStorageRaw(CXR_DOCK_POSITION_KEY),
       dockStorageWrite: serialized => cxrWriteStorageRaw(CXR_DOCK_POSITION_KEY, serialized),
       localPrefsRead: () => cxrReadStorageRaw(CXR_LOCAL_PREFS_KEY),
-      localPrefsWrite: serialized => cxrWriteStorageRaw(CXR_LOCAL_PREFS_KEY, serialized)
+      localPrefsWrite: serialized => cxrWriteStorageRaw(CXR_LOCAL_PREFS_KEY, serialized),
+      requireLocalDirectory: true
     };
     if (standalone) {
       settings.standalone = true;
