@@ -2,9 +2,9 @@
 // @name         学习通题目导出-本地复习版
 // @namespace    local.chaoxing-review
 // @license      GPL-3.0
-// @version      1.16.0
+// @version      1.17.0
 // @run-at       document-start
-// @description  学习通考试与作业复习：保留本地复习库；按 Ctrl+S 把当前作业/考试保存为空白离线复习页（只含题目内容、默认未作答），按复习库文件夹自动归档，在复习库点条目直接打开复习。
+// @description  学习通考试与作业复习：保留本地复习库；按 Ctrl+S 把当前作业/考试保存为空白离线复习页（只含题目内容、默认未作答）；复习库可选择本地文件夹作为根目录，像文件管理器一样读取目录结构、新建/移动文件夹和 HTML，点条目直接打开复习。
 // @homepageURL  https://github.com/w-java123/chaoxing-review
 // @supportURL   https://github.com/w-java123/chaoxing-review/issues
 // @downloadURL  https://raw.githubusercontent.com/w-java123/chaoxing-review/master/chaoxing-review.user.js
@@ -17456,8 +17456,25 @@ Typr["U"] = {
       closeLibraryTab: null,
       dockStorageRead: () => '',
       dockStorageWrite: () => true,
+      localPrefsRead: () => '',
+      localPrefsWrite: () => true,
       ...userOptions
     };
+    const localFs = global.CxrLocalFs || null;
+    let localSupported = !!(localFs && typeof localFs.isSupported === 'function' && localFs.isSupported());
+    let localMode = false;
+    let localRootName = '';
+    let localRootHandle = null;
+    let localCurrentPath = [];
+    let localFolder = null;
+    let localAllFolders = [];
+    let localTotals = { folders: 0, html: 0 };
+    let localDefaultPath = [];
+    let localNeedsPermission = false;
+    let localLoading = false;
+    let localInitPromise = null;
+    let localRefreshPromise = null;
+    let lastAddedLocalExam = null;
     let library = createEmptyLibrary();
     let loadError = '';
     let view = 'idle';
@@ -17524,12 +17541,18 @@ Typr["U"] = {
     const win = doc.defaultView || global;
 
     function dockLatestExam() {
+      if (lastAddedLocalExam) return { ...lastAddedLocalExam, local: true };
       return (lastAddedExamId && getExam(library, lastAddedExamId)) || latestAddedExam(library);
     }
 
     function renderDock() {
       if (!dock || !dockAdd || !dockAddLabel) return;
-      if (dockOffline) dockOffline.disabled = offlineBusy;
+      if (dockOffline) {
+        dockOffline.disabled = offlineBusy;
+        dockOffline.title = localMode && localRootName
+          ? `把当前页保存成空白离线复习页（按 Ctrl+S 也可以），直接保存到本地文件夹“${localPathLabel(localDefaultPath)}”`
+          : '把当前页保存成空白离线复习页（按 Ctrl+S 也可以），自动存进复习库的文件夹';
+      }
       if (dockOfflineLabel) dockOfflineLabel.textContent = offlineBusy ? '正在保存…' : '保存复习页';
       dockAdd.disabled = addBusy;
       dockAddLabel.textContent = addBusy ? '正在保存…' : '加入复习库';
@@ -17786,6 +17809,219 @@ Typr["U"] = {
       });
     }
 
+    function readLocalPrefs() {
+      try {
+        const raw = options.localPrefsRead();
+        const parsed = typeof raw === 'string' ? JSON.parse(raw || '{}') : raw;
+        return parsed && typeof parsed === 'object' ? parsed : {};
+      } catch (_) {
+        return {};
+      }
+    }
+
+    function writeLocalPrefs(patch) {
+      const next = { ...readLocalPrefs(), ...patch };
+      try {
+        if (typeof options.localPrefsWrite === 'function') options.localPrefsWrite(JSON.stringify(next));
+      } catch (_) {}
+      return next;
+    }
+
+    function localPathKey(path) {
+      return JSON.stringify(Array.isArray(path) ? path : []);
+    }
+
+    function localPathLabel(path) {
+      return [localRootName || '本地文件夹', ...(Array.isArray(path) ? path : [])].join(' / ');
+    }
+
+    function localFolderInfo(path) {
+      const key = localPathKey(path);
+      return localAllFolders.find(folder => localPathKey(folder.path) === key) || null;
+    }
+
+    function localFolderOptionsHtml(selectedPath) {
+      const selectedKey = localPathKey(selectedPath);
+      const folders = localAllFolders.length
+        ? localAllFolders
+        : [{ path: [], name: localRootName || '本地文件夹', depth: 0 }];
+      return folders.map(folder => {
+        const value = JSON.stringify(Array.isArray(folder.path) ? folder.path : []);
+        const indent = '\u3000'.repeat(Number(folder.depth) || 0);
+        return `<option value="${escapeHtml(value)}"${value === selectedKey ? ' selected' : ''}>${indent}${escapeHtml(folder.name || '')}</option>`;
+      }).join('');
+    }
+
+    function isLocalPermissionError(error) {
+      const name = error && error.name ? String(error.name) : '';
+      return name === 'NotAllowedError' || name === 'SecurityError';
+    }
+
+    function localErrorMessage(error) {
+      if (!error) return '未知错误';
+      if (error.name === 'NotFoundError') return '本地文件夹或文件不存在，可能已在文件管理器里被移动或删除';
+      if (isLocalPermissionError(error)) return '浏览器没有获得访问本地文件夹的权限';
+      return error.message ? error.message : String(error);
+    }
+
+    function markLocalPermissionLost() {
+      localMode = false;
+      localNeedsPermission = true;
+      localLoading = false;
+    }
+
+    async function activateLocalRoot(handle, opts = {}) {
+      if (!localFs || !handle) throw new Error('还没有选择本地目录');
+      const loadFolder = opts.loadFolder === true;
+      localRootHandle = handle;
+      localRootName = handle.name || '本地文件夹';
+      localMode = true;
+      localNeedsPermission = false;
+      localCurrentPath = [];
+      localFolder = null;
+      const prefs = readLocalPrefs();
+      localDefaultPath = Array.isArray(prefs.defaultPath) ? prefs.defaultPath.map(String).filter(Boolean) : [];
+      const info = await localFs.listAllFolders(handle);
+      localAllFolders = Array.isArray(info.folders) ? info.folders : [];
+      localTotals = info.totals || { folders: Math.max(0, localAllFolders.length - 1), html: 0 };
+      if (!localFs.folderPathExists(localAllFolders, localDefaultPath)) {
+        localDefaultPath = [];
+        writeLocalPrefs({ defaultPath: [] });
+      }
+      if (loadFolder) {
+        localFolder = await localFs.readFolder(handle, localCurrentPath);
+      }
+    }
+
+    async function refreshLocalState(opts = {}) {
+      if (!localMode || !localRootHandle || !localFs) return;
+      if (localRefreshPromise) {
+        try { await localRefreshPromise; } catch (_) {}
+      }
+      const resetCurrent = opts.resetCurrent === true;
+      const targetPath = Array.isArray(opts.targetPath) ? opts.targetPath.slice() : null;
+      const task = (async () => {
+        localLoading = true;
+        try {
+          const handle = localRootHandle;
+          const info = await localFs.listAllFolders(handle);
+          localAllFolders = Array.isArray(info.folders) ? info.folders : [];
+          localTotals = info.totals || { folders: Math.max(0, localAllFolders.length - 1), html: 0 };
+          if (!localFs.folderPathExists(localAllFolders, localDefaultPath)) {
+            localDefaultPath = [];
+            writeLocalPrefs({ defaultPath: [] });
+          }
+          if (resetCurrent) localCurrentPath = [];
+          if (targetPath) localCurrentPath = targetPath;
+          if (!localFs.folderPathExists(localAllFolders, localCurrentPath)) localCurrentPath = [];
+          localFolder = await localFs.readFolder(handle, localCurrentPath);
+          localNeedsPermission = false;
+        } finally {
+          localLoading = false;
+        }
+        if (view === 'library' && opts.renderAfter !== false) render();
+      })();
+      localRefreshPromise = task;
+      try {
+        await task;
+      } finally {
+        if (localRefreshPromise === task) localRefreshPromise = null;
+      }
+    }
+
+    function openLibraryView() {
+      loadLibrary();
+      currentFolderId = ROOT_ID;
+      currentExamId = '';
+      view = 'library';
+      if (localMode && localRootHandle && localFs) {
+        localCurrentPath = [];
+        render();
+        refreshLocalState({ resetCurrent: true, renderAfter: true }).catch(error => {
+          if (isLocalPermissionError(error)) markLocalPermissionLost();
+          if (view === 'library') render();
+          toast(`读取本地目录失败：${localErrorMessage(error)}`, 'error', 5200);
+        });
+        return;
+      }
+      render();
+    }
+
+    function initLocalLibrary() {
+      if (localInitPromise) return localInitPromise;
+      localInitPromise = (async () => {
+        if (!localFs) return false;
+        localSupported = typeof localFs.isSupported === 'function' && localFs.isSupported();
+        if (!localSupported) return false;
+        try {
+          const restored = await localFs.restoreRootHandle();
+          if (!restored || !restored.handle) return false;
+          localRootHandle = restored.handle;
+          localRootName = restored.handle.name || '本地文件夹';
+          if (restored.permission === 'granted') {
+            await activateLocalRoot(restored.handle, { loadFolder: view === 'library' });
+            if (view === 'library') render();
+            else renderDock();
+            return true;
+          }
+          localNeedsPermission = true;
+          localMode = false;
+          if (view === 'library') render();
+          else renderDock();
+          return false;
+        } catch (error) {
+          if (isLocalPermissionError(error)) {
+            localNeedsPermission = true;
+            localMode = false;
+          }
+          if (view === 'library') render();
+          else renderDock();
+          return false;
+        }
+      })();
+      return localInitPromise;
+    }
+
+    function parseLocalPathAttr(target) {
+      try {
+        const parsed = JSON.parse((target && target.dataset && target.dataset.localPath) || '[]');
+        return Array.isArray(parsed) ? parsed.map(String) : [];
+      } catch (_) {
+        return [];
+      }
+    }
+
+    function findLocalExam(folderPath, fileName) {
+      if (!localFolder || !Array.isArray(localFolder.exams)) return null;
+      return localFolder.exams.find(exam =>
+        String(exam.fileName) === String(fileName) &&
+        localFs.pathEquals(exam.folderPath || [], folderPath || [])
+      ) || null;
+    }
+
+    function pickLocalFolder(exam) {
+      const currentKey = localPathKey(localCurrentPath);
+      const optionsList = (localAllFolders.length ? localAllFolders : [{ path: [], name: localRootName || '本地文件夹', depth: 0 }])
+        .filter(folder => localPathKey(folder.path) !== currentKey);
+      if (!optionsList.length) return null;
+      const optionsHtml = optionsList.map((folder, index) => {
+        const value = JSON.stringify(Array.isArray(folder.path) ? folder.path : []);
+        const indent = '\u3000'.repeat(Number(folder.depth) || 0);
+        return `<option value="${escapeHtml(value)}"${index === 0 ? ' selected' : ''}>${indent}${escapeHtml(folder.name || '')}</option>`;
+      }).join('');
+      return openDialog({
+        title: `移动“${exam.title}”`,
+        confirmText: '移到这个文件夹',
+        bodyHtml: `<select class="cxr-dialog-select" data-dialog-input>${optionsHtml}</select>`,
+        read: root => {
+          const raw = root.querySelector('[data-dialog-input]').value;
+          const parsed = JSON.parse(raw || '[]');
+          return Array.isArray(parsed) ? parsed : [];
+        },
+        validate: value => localFs.folderPathExists(localAllFolders, value) ? '' : '目标文件夹不存在'
+      });
+    }
+
     function renderBreadcrumbs() {
       const path = getFolderPath(library, currentFolderId);
       return path.map((folder, index) => {
@@ -17876,7 +18112,181 @@ Typr["U"] = {
         </div>`;
     }
 
+    function renderLocalFolderRow(folder) {
+      const info = localFolderInfo(folder.path);
+      const directFolders = info ? info.directFolderCount : 0;
+      const directHtml = info ? info.directHtmlCount : 0;
+      const meta = `本地文件夹 · ${directFolders} 个子文件夹 · ${directHtml} 个 HTML`;
+      const pathValue = escapeHtml(JSON.stringify(folder.path || []));
+      return `
+        <div class="cxr-row">
+          <button type="button" class="cxr-row-main" data-cxr-action="open-local-folder" data-local-path="${pathValue}">
+            <span class="cxr-row-icon cxr-folder-icon">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"><path d="M3 7.5A2.5 2.5 0 0 1 5.5 5H10l2 2h6.5A2.5 2.5 0 0 1 21 9.5v8A2.5 2.5 0 0 1 18.5 20h-13A2.5 2.5 0 0 1 3 17.5z"/></svg>
+            </span>
+            <span class="cxr-row-copy">
+              <span class="cxr-row-title">${escapeHtml(folder.name)}</span>
+              <span class="cxr-row-meta">${escapeHtml(meta)}</span>
+            </span>
+          </button>
+          <div class="cxr-row-actions">
+            <button type="button" class="cxr-link-btn" data-cxr-action="rename-folder" data-local-path="${pathValue}">重命名</button>
+            <button type="button" class="cxr-link-btn cxr-link-danger" data-cxr-action="delete-folder" data-local-path="${pathValue}">删除</button>
+            <span class="cxr-row-chevron" aria-hidden="true">›</span>
+          </div>
+        </div>`;
+    }
+
+    function renderLocalExamRow(exam) {
+      const sourceLabel = extractionSourceMeta(exam.extractionSource, exam.sourceUrl).label;
+      const questionCount = Number(exam.questionCount) || 0;
+      const sizeLabel = exam.size ? ` · ${Math.max(1, Math.round(Number(exam.size) / 1024))} KB` : '';
+      const meta = exam.hasMeta
+        ? `${questionCount} 题 · 离线复习页 · ${sourceLabel} · 保存于 ${escapeHtml(formatTimestamp(exam.savedAt))}${sizeLabel}`
+        : `${questionCount ? `${questionCount} 题 · ` : ''}本地 HTML 文件 · 修改于 ${escapeHtml(formatTimestamp(exam.modifiedAt || exam.savedAt))}${sizeLabel}`;
+      const folderPathValue = escapeHtml(JSON.stringify(exam.folderPath || []));
+      const fileNameValue = escapeHtml(exam.fileName || '');
+      const pillLabel = exam.hasMeta ? '离线 HTML' : 'HTML 文件';
+      return `
+        <div class="cxr-row cxr-row-exam cxr-row-has-offline">
+          <button type="button" class="cxr-row-main" data-cxr-action="open-local-exam" data-local-path="${folderPathValue}" data-local-file="${fileNameValue}">
+            <span class="cxr-row-icon cxr-exam-icon">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M7 3.5h10a2 2 0 0 1 2 2v13a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-13a2 2 0 0 1 2-2Z"/><path d="M8.5 9h7M8.5 13h7M8.5 17h4.5"/></svg>
+            </span>
+            <span class="cxr-row-copy">
+              <span class="cxr-row-title">${escapeHtml(exam.title)}</span>
+              <span class="cxr-row-meta">${meta}</span>
+            </span>
+          </button>
+          <div class="cxr-row-offline"><span class="cxr-offline-pill">${pillLabel}</span></div>
+          <div class="cxr-row-actions">
+            <button type="button" class="cxr-link-btn cxr-link-primary" data-cxr-action="open-local-exam" data-local-path="${folderPathValue}" data-local-file="${fileNameValue}">打开复习页</button>
+            <button type="button" class="cxr-link-btn" data-cxr-action="move-exam" data-local-path="${folderPathValue}" data-local-file="${fileNameValue}">移动</button>
+            <button type="button" class="cxr-link-btn" data-cxr-action="rename-exam" data-local-path="${folderPathValue}" data-local-file="${fileNameValue}">改名</button>
+            <button type="button" class="cxr-link-btn cxr-link-danger" data-cxr-action="delete-exam" data-local-path="${folderPathValue}" data-local-file="${fileNameValue}">删除</button>
+          </div>
+        </div>`;
+    }
+
+    function renderLocalBreadcrumbs() {
+      const crumbs = [{ name: localRootName || '本地文件夹', path: [] }];
+      localCurrentPath.forEach((name, index) => {
+        crumbs.push({ name, path: localCurrentPath.slice(0, index + 1) });
+      });
+      return crumbs.map((crumb, index) => {
+        const current = index === crumbs.length - 1;
+        const label = `<span class="cxr-crumb${current ? ' is-current' : ''}">${escapeHtml(crumb.name)}</span>`;
+        const control = current
+          ? label
+          : `<button type="button" class="cxr-crumb" data-cxr-action="open-local-folder" data-local-path="${escapeHtml(JSON.stringify(crumb.path))}">${escapeHtml(crumb.name)}</button>`;
+        return `${control}${current ? '' : '<span class="cxr-crumb-sep">›</span>'}`;
+      }).join('');
+    }
+
+    function renderLibraryShell(config) {
+      const closeLabel = options.standalone ? '关闭标签页' : '关闭';
+      return `
+        <section class="cxr-overlay cxr-library">
+          <header class="cxr-lib-header">
+            <div class="cxr-lib-brand">
+              <span class="cxr-lib-logo"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H12v17H6.5A2.5 2.5 0 0 1 4 17.5z"/><path d="M20 5.5A2.5 2.5 0 0 0 17.5 3H12v17h5.5a2.5 2.5 0 0 0 2.5-2.5z"/></svg></span>
+              <div><strong>复习库</strong><small>${escapeHtml(config.subtitle)}</small></div>
+            </div>
+            <div class="cxr-lib-tools">${config.toolsHtml}</div>
+          </header>
+          <div class="cxr-lib-nav">
+            <nav class="cxr-breadcrumbs" aria-label="文件夹位置">${config.breadcrumbsHtml}</nav>
+            <div class="cxr-lib-summary">${config.summaryHtml}</div>
+          </div>
+          <main class="cxr-lib-body">
+            <div class="cxr-lib-panel">${config.bodyHtml}</div>
+          </main>
+        </section>`;
+    }
+
+    function localCloseButtonHtml() {
+      return `<button type="button" class="cxr-btn" data-cxr-action="close-overlay">${options.standalone ? '关闭标签页' : '关闭'}</button>`;
+    }
+
+    function renderLocalLibraryMarkup() {
+      if (localLoading && !localFolder) {
+        const toolsHtml = `
+          <button type="button" class="cxr-btn" data-cxr-action="pick-local-dir" title="点击更换本地目录">本地目录：${escapeHtml(localRootName)}</button>
+          <button type="button" class="cxr-btn" data-cxr-action="refresh-local" title="重新读取本地目录结构和 HTML">刷新</button>
+          ${localCloseButtonHtml()}`;
+        return renderLibraryShell({
+          subtitle: '本地文件夹 · 正在读取目录',
+          toolsHtml,
+          breadcrumbsHtml: renderLocalBreadcrumbs(),
+          summaryHtml: '正在读取本地目录…',
+          bodyHtml: `<div class="cxr-empty"><h3>正在读取本地目录…</h3><p>正在读取“${escapeHtml(localRootName)}”的目录结构和 HTML 文件。</p></div>`
+        });
+      }
+      const folders = (localFolder && Array.isArray(localFolder.folders)) ? localFolder.folders : [];
+      const exams = (localFolder && Array.isArray(localFolder.exams)) ? localFolder.exams : [];
+      const rows = [
+        ...folders.map(renderLocalFolderRow),
+        ...exams.map(renderLocalExamRow)
+      ].join('');
+      const empty = !rows;
+      const toolsHtml = `
+        <button type="button" class="cxr-btn" data-cxr-action="pick-local-dir" title="点击更换本地目录">本地目录：${escapeHtml(localRootName)}</button>
+        <button type="button" class="cxr-btn" data-cxr-action="refresh-local" title="重新读取本地目录结构和 HTML">刷新</button>
+        <label class="cxr-default-picker" title="在考试页面按 Ctrl+S 保存时，HTML 默认放进这个文件夹">
+          <span>新考试默认加入</span>
+          <select data-cxr-role="local-default-folder" aria-label="新考试默认加入本地文件夹">${localFolderOptionsHtml(localDefaultPath)}</select>
+        </label>
+        <button type="button" class="cxr-btn cxr-btn-primary" data-cxr-action="new-folder">＋ 新建文件夹</button>
+        ${localCloseButtonHtml()}`;
+      const summaryHtml = localLoading
+        ? `正在刷新本地目录…`
+        : `本层 ${folders.length} 个文件夹、${exams.length} 场考试 · 全库 ${localTotals.folders} 个文件夹、${localTotals.html} 个 HTML · 本地目录：${escapeHtml(localRootName)}`;
+      const emptyHtml = `
+        <div class="cxr-empty">
+          <span class="cxr-empty-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M3 7.5A2.5 2.5 0 0 1 5.5 5H10l2 2h6.5A2.5 2.5 0 0 1 21 9.5v8A2.5 2.5 0 0 1 18.5 20h-13A2.5 2.5 0 0 1 3 17.5z"/></svg></span>
+          <h3>${localCurrentPath.length ? '这个文件夹还是空的' : '这个本地文件夹还是空的'}</h3>
+          <p>${localCurrentPath.length
+            ? '可以在考试页面按 Ctrl+S（或点“保存复习页”），新复习页会保存到“新考试默认加入”的文件夹；也可以把其他文件夹里的 HTML 移动到这里。'
+            : `这是本地文件夹“${escapeHtml(localRootName)}”。在考试页面按 Ctrl+S（或点“保存复习页”）后，离线复习页会直接保存成这里的 HTML 文件；也可以新建子文件夹整理。`}</p>
+          <button type="button" class="cxr-btn cxr-btn-primary" data-cxr-action="new-folder">＋ 在当前文件夹新建子文件夹</button>
+        </div>`;
+      return renderLibraryShell({
+        subtitle: '本地文件夹 · 直接读取目录结构和 HTML，不自动清理',
+        toolsHtml,
+        breadcrumbsHtml: renderLocalBreadcrumbs(),
+        summaryHtml,
+        bodyHtml: empty ? emptyHtml : rows
+      });
+    }
+
+    function renderLocalPermissionMarkup() {
+      const toolsHtml = `
+        <button type="button" class="cxr-btn cxr-btn-primary" data-cxr-action="local-request-permission">重新授权本地目录</button>
+        <button type="button" class="cxr-btn" data-cxr-action="pick-local-dir">更换目录</button>
+        <button type="button" class="cxr-btn" data-cxr-action="local-use-virtual">改用浏览器存储</button>
+        ${localCloseButtonHtml()}`;
+      return renderLibraryShell({
+        subtitle: '本地文件夹 · 等待浏览器授权',
+        toolsHtml,
+        breadcrumbsHtml: `<span class="cxr-crumb is-current">${escapeHtml(localRootName || '本地文件夹')}</span>`,
+        summaryHtml: `本地目录：${escapeHtml(localRootName || '本地文件夹')} · 等待重新授权`,
+        bodyHtml: `
+          <div class="cxr-empty">
+            <span class="cxr-empty-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M3 7.5A2.5 2.5 0 0 1 5.5 5H10l2 2h6.5A2.5 2.5 0 0 1 21 9.5v8A2.5 2.5 0 0 1 18.5 20h-13A2.5 2.5 0 0 1 3 17.5z"/></svg></span>
+            <h3>需要重新授权本地文件夹</h3>
+            <p>已记住本地目录“${escapeHtml(localRootName || '本地文件夹')}”。浏览器重新打开后，需要你点一下授权按钮，才能继续读取里面的文件夹和 HTML；文件不会上传到网络。</p>
+            <div class="cxr-q-actions" style="justify-content:center">
+              <button type="button" class="cxr-btn cxr-btn-primary" data-cxr-action="local-request-permission">重新授权访问本地目录</button>
+              <button type="button" class="cxr-btn" data-cxr-action="pick-local-dir">更换目录</button>
+              <button type="button" class="cxr-btn" data-cxr-action="local-use-virtual">改用浏览器存储</button>
+            </div>
+          </div>`
+      });
+    }
+
     function renderLibraryMarkup() {
+      if (!localMode && localNeedsPermission) return renderLocalPermissionMarkup();
+      if (localMode) return renderLocalLibraryMarkup();
       const contents = listFolderContents(library, currentFolderId);
       const stats = folderStats(library, currentFolderId);
       const totalQuestions = library.exams.reduce((sum, exam) => sum + examQuestionCount(exam), 0);
@@ -17886,40 +18296,33 @@ Typr["U"] = {
       ].join('');
       const empty = !rows;
       const defaultLabel = folderPathLabel(library, library.defaultFolderId);
-      return `
-        <section class="cxr-overlay cxr-library">
-          <header class="cxr-lib-header">
-            <div class="cxr-lib-brand">
-              <span class="cxr-lib-logo"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H12v17H6.5A2.5 2.5 0 0 1 4 17.5z"/><path d="M20 5.5A2.5 2.5 0 0 0 17.5 3H12v17h5.5a2.5 2.5 0 0 0 2.5-2.5z"/></svg></span>
-              <div><strong>复习库</strong><small>本地保存 · 不自动清理，只由你手动删除</small></div>
-            </div>
-            <div class="cxr-lib-tools">
-              <label class="cxr-default-picker" title="新考试加入复习库时默认放到这里">
-                <span>新考试默认加入</span>
-                <select data-cxr-role="default-folder" aria-label="新考试默认加入文件夹">${folderOptionsHtml(library, library.defaultFolderId)}</select>
-              </label>
-              <button type="button" class="cxr-btn cxr-btn-primary" data-cxr-action="new-folder">＋ 新建文件夹</button>
-              <button type="button" class="cxr-btn" data-cxr-action="close-overlay">${options.standalone ? '关闭标签页' : '关闭'}</button>
-            </div>
-          </header>
-          <div class="cxr-lib-nav">
-            <nav class="cxr-breadcrumbs" aria-label="文件夹位置">${renderBreadcrumbs()}</nav>
-            <div class="cxr-lib-summary">本层 ${contents.folders.length} 个文件夹、${contents.exams.length} 场考试 · 全库 ${library.folders.length} 个文件夹、${library.exams.length} 场考试、${totalQuestions} 道题</div>
-          </div>
-          <main class="cxr-lib-body">
-            <div class="cxr-lib-panel">
-              ${empty ? `
-                <div class="cxr-empty">
-                  <span class="cxr-empty-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M3 7.5A2.5 2.5 0 0 1 5.5 5H10l2 2h6.5A2.5 2.5 0 0 1 21 9.5v8A2.5 2.5 0 0 1 18.5 20h-13A2.5 2.5 0 0 1 3 17.5z"/></svg></span>
-                  <h3>${currentFolderId === ROOT_ID ? '总文件夹还是空的' : '这个文件夹还是空的'}</h3>
-                  <p>${currentFolderId === ROOT_ID
-                    ? `先新建 Linux操作系统 等文件夹来整理考试；在考试页面按 Ctrl+S（或点“保存复习页”）后，新复习页默认会放进“${escapeHtml(defaultLabel)}”文件夹。`
-                    : '可以在考试页面按 Ctrl+S（或点“保存复习页”）保存离线复习页，新复习页会进入默认文件夹；也可以回到复习库，把已有考试移动到这里。'}</p>
-                  <button type="button" class="cxr-btn cxr-btn-primary" data-cxr-action="new-folder">＋ 在当前文件夹新建子文件夹</button>
-                </div>` : rows}
-            </div>
-          </main>
-        </section>`;
+      const localButton = localSupported
+        ? `<button type="button" class="cxr-btn" data-cxr-action="pick-local-dir" title="选择一个本地文件夹作为复习库根目录（使用 Windows 文件夹选择窗口）">选择本地目录</button>`
+        : '';
+      const toolsHtml = `
+        ${localButton}
+        <label class="cxr-default-picker" title="新考试加入复习库时默认放到这里">
+          <span>新考试默认加入</span>
+          <select data-cxr-role="default-folder" aria-label="新考试默认加入文件夹">${folderOptionsHtml(library, library.defaultFolderId)}</select>
+        </label>
+        <button type="button" class="cxr-btn cxr-btn-primary" data-cxr-action="new-folder">＋ 新建文件夹</button>
+        ${localCloseButtonHtml()}`;
+      const emptyHtml = `
+        <div class="cxr-empty">
+          <span class="cxr-empty-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M3 7.5A2.5 2.5 0 0 1 5.5 5H10l2 2h6.5A2.5 2.5 0 0 1 21 9.5v8A2.5 2.5 0 0 1 18.5 20h-13A2.5 2.5 0 0 1 3 17.5z"/></svg></span>
+          <h3>${currentFolderId === ROOT_ID ? '总文件夹还是空的' : '这个文件夹还是空的'}</h3>
+          <p>${currentFolderId === ROOT_ID
+            ? `先新建 Linux操作系统 等文件夹来整理考试；在考试页面按 Ctrl+S（或点“保存复习页”）后，新复习页默认会放进“${escapeHtml(defaultLabel)}”文件夹。`
+            : '可以在考试页面按 Ctrl+S（或点“保存复习页”）保存离线复习页，新复习页会进入默认文件夹；也可以回到复习库，把已有考试移动到这里。'}</p>
+          <button type="button" class="cxr-btn cxr-btn-primary" data-cxr-action="new-folder">＋ 在当前文件夹新建子文件夹</button>
+        </div>`;
+      return renderLibraryShell({
+        subtitle: '本地保存 · 不自动清理，只由你手动删除',
+        toolsHtml,
+        breadcrumbsHtml: renderBreadcrumbs(),
+        summaryHtml: `本层 ${contents.folders.length} 个文件夹、${contents.exams.length} 场考试 · 全库 ${library.folders.length} 个文件夹、${library.exams.length} 场考试、${totalQuestions} 道题`,
+        bodyHtml: empty ? emptyHtml : rows
+      });
     }
 
     function renderOption(question, option, index, questionIndex) {
@@ -18290,18 +18693,62 @@ Typr["U"] = {
 
     async function saveOfflinePage() {
       if (offlineBusy) return null;
-      if (typeof options.buildOfflinePage !== 'function' || typeof options.writeOfflinePage !== 'function') {
+      if (typeof options.buildOfflinePage !== 'function' || (typeof options.writeOfflinePage !== 'function' && !localSupported)) {
         toast('当前脚本没有接入离线复习页功能', 'error');
         return null;
       }
       offlineBusy = true;
       refreshDock();
       try {
-        const built = await options.buildOfflinePage();
-        if (!built || !built.html) throw new Error('没有生成离线复习页');
-        loadLibrary();
+        if (localFs && typeof localFs.isSupported === 'function' && localFs.isSupported()) {
+          if (!localInitPromise) initLocalLibrary();
+          try { await localInitPromise; } catch (_) {}
+          if (localNeedsPermission && localRootHandle && typeof localFs.requestRootPermission === 'function') {
+            const granted = await localFs.requestRootPermission(localRootHandle);
+            if (granted) {
+              try { await activateLocalRoot(localRootHandle, { loadFolder: view === 'library' }); } catch (_) {}
+            }
+          }
+        }
         const now = options.now();
         const sourceInfo = currentSourceInfo();
+        const sourceUrl = sourceInfo.sourceUrl || '';
+        const sourceKey = sourceInfo.sourceKey || sourceUrl;
+        const extractionSource = sourceInfo.extractionSource || 'page';
+        const buildContext = { savedAt: now, sourceUrl, sourceKey, extractionSource };
+        const built = await options.buildOfflinePage(buildContext);
+        if (!built || !built.html) throw new Error('没有生成离线复习页');
+        if (localMode && localRootHandle && localFs) {
+          const savedLocal = await localFs.saveExamHtml(localRootHandle, built.html, {
+            title: built.title,
+            sourceUrl,
+            sourceKey,
+            defaultPath: localDefaultPath
+          });
+          lastAddedLocalExam = {
+            title: built.title,
+            folderPath: savedLocal.folderPath.slice(),
+            fileName: savedLocal.fileName
+          };
+          if (view === 'library') {
+            try { await refreshLocalState({ renderAfter: true }); } catch (_) { render(); }
+          } else {
+            renderDock();
+          }
+          let localMessage = `已保存到本地文件夹：${savedLocal.folderLabel} / ${savedLocal.fileName}，到复习库点开即可复习`;
+          const failedAssetsLocal = Number(built.failedAssets || 0);
+          if (failedAssetsLocal > 0) localMessage += `（${failedAssetsLocal} 个外部资源未能内嵌，已保留原链接）`;
+          toast(localMessage, 'success', 5600);
+          return {
+            title: built.title,
+            folderLabel: savedLocal.folderLabel,
+            folderPath: savedLocal.folderPath,
+            fileName: savedLocal.fileName,
+            mode: 'local'
+          };
+        }
+        loadLibrary();
+        if (typeof options.writeOfflinePage !== 'function') throw new Error('当前脚本没有接入离线复习页存储');
         const meta = {
           savedAt: now,
           updatedAt: now,
@@ -18311,9 +18758,9 @@ Typr["U"] = {
         };
         const result = upsertOfflineExam(library, {
           title: built.title,
-          sourceUrl: sourceInfo.sourceUrl || '',
-          sourceKey: sourceInfo.sourceKey || sourceInfo.sourceUrl || '',
-          extractionSource: sourceInfo.extractionSource || 'page',
+          sourceUrl,
+          sourceKey,
+          extractionSource,
           offlinePage: meta
         }, { now, makeId: options.makeId });
         await options.writeOfflinePage(result.exam.id, built.html, meta);
@@ -18326,22 +18773,67 @@ Typr["U"] = {
           return null;
         }
         lastAddedExamId = result.exam.id;
+        lastAddedLocalExam = null;
         if (view === 'library') render();
         const folderLabel = folderPathLabel(library, result.exam.folderId);
         let message = `已保存到复习库：${folderLabel} / ${result.exam.title}，到复习库点开即可复习`;
+        if (localNeedsPermission && localFs) {
+          message += '；本地目录尚未授权，已先存到浏览器复习库，到复习库点“重新授权本地目录”后可保存到本地文件夹';
+        } else if (localSupported && localFs) {
+          message += '；到复习库点“选择本地目录”，之后按 Ctrl+S 会直接保存到本地文件夹';
+        }
         const failedAssets = Number(built.failedAssets || 0);
         if (failedAssets > 0) message += `（${failedAssets} 个外部资源未能内嵌，已保留原链接）`;
         toast(message, 'success', 5200);
         return { id: result.exam.id, title: result.exam.title, folderLabel };
       } catch (error) {
-        loadLibrary();
+        if (isLocalPermissionError(error)) markLocalPermissionLost();
         if (view === 'library') render();
-        toast(`保存复习页失败：${error && error.message ? error.message : error}`, 'error', 5600);
+        const message = localMode || localNeedsPermission
+          ? `保存复习页失败：${localErrorMessage(error)}`
+          : `保存复习页失败：${error && error.message ? error.message : error}`;
+        toast(message, 'error', 5600);
         return null;
       } finally {
         offlineBusy = false;
         refreshDock();
       }
+    }
+
+    function createPendingHtmlWindow() {
+      let pendingWindow = null;
+      try { pendingWindow = win.open('about:blank', '_blank'); } catch (_) {}
+      if (!pendingWindow) return null;
+      try {
+        if (pendingWindow.document) {
+          pendingWindow.document.title = '正在打开复习页…';
+          pendingWindow.document.body.textContent = '正在打开复习页…';
+        }
+      } catch (_) {}
+      return pendingWindow;
+    }
+
+    function showHtmlInWindow(html, pendingWindow, replaceCurrent) {
+      const BlobCtor = win.Blob || (typeof Blob !== 'undefined' ? Blob : null);
+      const URLApi = (win && win.URL) || (typeof URL !== 'undefined' ? URL : null);
+      if (!BlobCtor || !URLApi || typeof URLApi.createObjectURL !== 'function') {
+        throw new Error('当前浏览器不支持打开本地离线复习页');
+      }
+      const blob = new BlobCtor([html], { type: 'text/html;charset=utf-8' });
+      const blobUrl = URLApi.createObjectURL(blob);
+      if (replaceCurrent) {
+        win.location.replace(blobUrl);
+        return true;
+      }
+      try {
+        pendingWindow.location.href = blobUrl;
+      } catch (_) {
+        try { win.open(blobUrl, '_blank'); } catch (_) {}
+      }
+      setTimeout(() => {
+        try { URLApi.revokeObjectURL(blobUrl); } catch (_) {}
+      }, 120000);
+      return true;
     }
 
     async function openStoredOfflineHtml(exam, opts = {}) {
@@ -18353,17 +18845,11 @@ Typr["U"] = {
       const replaceCurrent = !!opts.replace && !!options.standalone;
       let pendingWindow = null;
       if (!replaceCurrent) {
-        try { pendingWindow = win.open('about:blank', '_blank'); } catch (_) {}
+        pendingWindow = createPendingHtmlWindow();
         if (!pendingWindow) {
           toast('未能打开新标签页，请允许此站点打开弹出窗口后重试', 'warning', 4800);
           return false;
         }
-        try {
-          if (pendingWindow.document) {
-            pendingWindow.document.title = '正在打开复习页…';
-            pendingWindow.document.body.textContent = '正在打开复习页…';
-          }
-        } catch (_) {}
       }
       try {
         const html = await options.readOfflinePage(exam.id);
@@ -18372,29 +18858,39 @@ Typr["U"] = {
           toast(`找不到“${exam.title}”的离线 HTML，请回到原考试页重新按 Ctrl+S 保存复习页`, 'warning', 5600);
           return false;
         }
-        const BlobCtor = win.Blob || (typeof Blob !== 'undefined' ? Blob : null);
-        const URLApi = (win && win.URL) || (typeof URL !== 'undefined' ? URL : null);
-        if (!BlobCtor || !URLApi || typeof URLApi.createObjectURL !== 'function') {
-          throw new Error('当前浏览器不支持打开本地离线复习页');
-        }
-        const blob = new BlobCtor([html], { type: 'text/html;charset=utf-8' });
-        const blobUrl = URLApi.createObjectURL(blob);
-        if (replaceCurrent) {
-          win.location.replace(blobUrl);
-          return true;
-        }
-        try {
-          pendingWindow.location.href = blobUrl;
-        } catch (_) {
-          try { win.open(blobUrl, '_blank'); } catch (_) {}
-        }
-        setTimeout(() => {
-          try { URLApi.revokeObjectURL(blobUrl); } catch (_) {}
-        }, 120000);
-        return true;
+        return showHtmlInWindow(html, pendingWindow, replaceCurrent);
       } catch (error) {
         try { if (pendingWindow && typeof pendingWindow.close === 'function') pendingWindow.close(); } catch (_) {}
         toast(`打开离线复习页失败：${error && error.message ? error.message : error}`, 'error', 5400);
+        return false;
+      }
+    }
+
+    async function openLocalExamHtml(folderPath, fileName, opts = {}) {
+      if (!localFs || !localRootHandle) {
+        toast('还没有连接本地目录，请先到复习库选择本地目录', 'warning', 4600);
+        return false;
+      }
+      const replaceCurrent = !!opts.replace && !!options.standalone;
+      let pendingWindow = null;
+      if (!replaceCurrent) {
+        pendingWindow = createPendingHtmlWindow();
+        if (!pendingWindow) {
+          toast('未能打开新标签页，请允许此站点打开弹出窗口后重试', 'warning', 4800);
+          return false;
+        }
+      }
+      try {
+        const html = await localFs.readExamHtml(localRootHandle, folderPath || [], fileName);
+        if (!html) throw new Error('本地 HTML 文件为空或不存在');
+        return showHtmlInWindow(html, pendingWindow, replaceCurrent);
+      } catch (error) {
+        try { if (pendingWindow && typeof pendingWindow.close === 'function') pendingWindow.close(); } catch (_) {}
+        if (isLocalPermissionError(error)) {
+          markLocalPermissionLost();
+          if (view === 'library') render();
+        }
+        toast(`打开本地 HTML 失败：${localErrorMessage(error)}`, 'error', 5400);
         return false;
       }
     }
@@ -18408,7 +18904,95 @@ Typr["U"] = {
         return;
       }
       if (action === 'add-exam') { await addCurrentExam(); return; }
+      if (action === 'pick-local-dir') {
+        if (!localSupported || !localFs) {
+          toast('当前浏览器不支持选择本地文件夹，请使用 Chrome 或 Edge', 'warning', 4800);
+          return;
+        }
+        try {
+          const handle = await localFs.pickRootDirectory();
+          if (!handle) return;
+          await activateLocalRoot(handle, { loadFolder: view === 'library' });
+          if (view === 'library') render();
+          else renderDock();
+          toast(`已连接本地目录：${localRootName}`, 'success');
+        } catch (error) {
+          if (error && error.name === 'AbortError') return;
+          toast(`选择本地目录失败：${localErrorMessage(error)}`, 'error', 5200);
+        }
+        return;
+      }
+      if (action === 'local-request-permission') {
+        if (!localFs || !localRootHandle) {
+          toast('还没有记住本地目录，请先点“选择本地目录”', 'warning', 4200);
+          return;
+        }
+        try {
+          const granted = await localFs.requestRootPermission(localRootHandle);
+          if (!granted) {
+            toast('没有获得访问本地文件夹的权限', 'warning', 4200);
+            return;
+          }
+          await activateLocalRoot(localRootHandle, { loadFolder: view === 'library' });
+          if (view === 'library') render();
+          toast(`已重新连接本地目录：${localRootName}`, 'success');
+        } catch (error) {
+          toast(`连接本地目录失败：${localErrorMessage(error)}`, 'error', 5200);
+        }
+        return;
+      }
+      if (action === 'local-use-virtual') {
+        if (localFs && typeof localFs.clearRootHandle === 'function') {
+          try { await localFs.clearRootHandle(); } catch (_) {}
+        }
+        localMode = false;
+        localNeedsPermission = false;
+        localRootHandle = null;
+        localRootName = '';
+        localFolder = null;
+        localAllFolders = [];
+        localDefaultPath = [];
+        localInitPromise = Promise.resolve(false);
+        loadLibrary();
+        if (view === 'library') render();
+        toast('已改用浏览器存储，本地目录不再连接', 'info', 4200);
+        return;
+      }
+      if (action === 'refresh-local') {
+        if (!localMode || !localRootHandle) return;
+        try {
+          await refreshLocalState({ renderAfter: true });
+          toast('已刷新本地目录', 'success', 2200);
+        } catch (error) {
+          if (isLocalPermissionError(error)) markLocalPermissionLost();
+          if (view === 'library') render();
+          toast(`刷新本地目录失败：${localErrorMessage(error)}`, 'error', 5200);
+        }
+        return;
+      }
+      if (action === 'open-local-folder') {
+        if (!localMode || !localRootHandle) return;
+        const folderPath = parseLocalPathAttr(target);
+        try {
+          await refreshLocalState({ targetPath: folderPath, renderAfter: true });
+        } catch (error) {
+          if (isLocalPermissionError(error)) markLocalPermissionLost();
+          if (view === 'library') render();
+          toast(`打开本地文件夹失败：${localErrorMessage(error)}`, 'error', 5200);
+        }
+        return;
+      }
+      if (action === 'open-local-exam') {
+        if (!localMode || !localRootHandle) return;
+        void openLocalExamHtml(parseLocalPathAttr(target), target.dataset.localFile || '', { replace: false });
+        return;
+      }
       if (action === 'open-latest-exam') {
+        if (lastAddedLocalExam) {
+          const opened = await openLocalExamHtml(lastAddedLocalExam.folderPath, lastAddedLocalExam.fileName, { replace: false });
+          if (!opened) renderDock();
+          return;
+        }
         loadLibrary();
         renderDock();
         const latest = dockLatestExam();
@@ -18430,11 +19014,7 @@ Typr["U"] = {
           if (opened === false) toast('未能打开新标签页，请允许此站点打开弹出窗口后重试', 'warning', 4800);
           return;
         }
-        loadLibrary();
-        currentFolderId = ROOT_ID;
-        currentExamId = '';
-        view = 'library';
-        render();
+        openLibraryView();
         return;
       }
       if (action === 'close-overlay') {
@@ -18458,6 +19038,18 @@ Typr["U"] = {
       if (action === 'new-folder') {
         const name = await promptText('新建文件夹', '', '例如：Linux操作系统', '新建');
         if (name === null) return;
+        if (localMode && localRootHandle && localFs) {
+          try {
+            const created = await localFs.createFolder(localRootHandle, localCurrentPath, name);
+            await refreshLocalState({ renderAfter: true });
+            toast(`已新建文件夹：${created.name}`, 'success');
+          } catch (error) {
+            if (isLocalPermissionError(error)) markLocalPermissionLost();
+            if (view === 'library') render();
+            toast(localErrorMessage(error), 'warning', 4600);
+          }
+          return;
+        }
         try {
           const folder = createFolder(library, currentFolderId, name, { now: options.now(), id: options.makeId('folder') });
           if (saveNow()) {
@@ -18468,6 +19060,29 @@ Typr["U"] = {
         return;
       }
       if (action === 'rename-folder') {
+        if (localMode && localRootHandle && localFs) {
+          const folderPath = parseLocalPathAttr(target);
+          if (!folderPath.length) return;
+          const oldName = folderPath[folderPath.length - 1];
+          const parentPath = folderPath.slice(0, -1);
+          const name = await promptText('重命名文件夹', oldName, '文件夹名称', '保存');
+          if (name === null) return;
+          try {
+            await localFs.renameFolder(localRootHandle, parentPath, oldName, name);
+            const trimmed = String(name).trim();
+            if (localDefaultPath.length >= folderPath.length && localFs.pathEquals(localDefaultPath.slice(0, folderPath.length), folderPath)) {
+              localDefaultPath = [...parentPath, trimmed, ...localDefaultPath.slice(folderPath.length)];
+              writeLocalPrefs({ defaultPath: localDefaultPath });
+            }
+            await refreshLocalState({ renderAfter: true });
+            toast('文件夹已重命名', 'success');
+          } catch (error) {
+            if (isLocalPermissionError(error)) markLocalPermissionLost();
+            if (view === 'library') render();
+            toast(localErrorMessage(error), 'warning', 4600);
+          }
+          return;
+        }
         const folder = getFolder(library, target.dataset.folderId);
         if (!folder || folder.id === ROOT_ID) return;
         const name = await promptText('重命名文件夹', folder.name, '文件夹名称', '保存');
@@ -18479,6 +19094,23 @@ Typr["U"] = {
         return;
       }
       if (action === 'delete-folder') {
+        if (localMode && localRootHandle && localFs) {
+          const folderPath = parseLocalPathAttr(target);
+          if (!folderPath.length) return;
+          const folderName = folderPath[folderPath.length - 1];
+          const confirmed = await confirmAction('删除文件夹', `确定手动删除本地文件夹“${folderName}”吗？\n只会删除本地磁盘上的空文件夹，删除后不可恢复。`, '确认删除');
+          if (!confirmed) return;
+          try {
+            await localFs.deleteFolder(localRootHandle, folderPath.slice(0, -1), folderName);
+            await refreshLocalState({ renderAfter: true });
+            toast('文件夹已删除', 'success');
+          } catch (error) {
+            if (isLocalPermissionError(error)) markLocalPermissionLost();
+            if (view === 'library') render();
+            toast(localErrorMessage(error), 'warning', 4600);
+          }
+          return;
+        }
         const folder = getFolder(library, target.dataset.folderId);
         if (!folder || folder.id === ROOT_ID) return;
         if (folderHasContents(library, folder.id)) {
@@ -18509,6 +19141,29 @@ Typr["U"] = {
         return;
       }
       if (action === 'move-exam') {
+        if (localMode && localRootHandle && localFs) {
+          const folderPath = parseLocalPathAttr(target);
+          const fileName = target.dataset.localFile || '';
+          const exam = findLocalExam(folderPath, fileName);
+          if (!exam) return;
+          const dialogPromise = pickLocalFolder(exam);
+          if (!dialogPromise) {
+            toast('还没有其他文件夹，请先新建一个文件夹再移动', 'warning', 4200);
+            return;
+          }
+          const targetPath = await dialogPromise;
+          if (targetPath === null || localFs.pathEquals(targetPath, folderPath)) return;
+          try {
+            await localFs.moveExam(localRootHandle, folderPath, fileName, targetPath);
+            await refreshLocalState({ renderAfter: true });
+            toast(`已移动到：${localPathLabel(targetPath)}`, 'success');
+          } catch (error) {
+            if (isLocalPermissionError(error)) markLocalPermissionLost();
+            if (view === 'library') render();
+            toast(localErrorMessage(error), 'warning', 4800);
+          }
+          return;
+        }
         const exam = getExam(library, target.dataset.examId);
         if (!exam) return;
         const targetFolderId = await pickFolder(exam);
@@ -18520,6 +19175,24 @@ Typr["U"] = {
         return;
       }
       if (action === 'rename-exam') {
+        if (localMode && localRootHandle && localFs) {
+          const folderPath = parseLocalPathAttr(target);
+          const fileName = target.dataset.localFile || '';
+          const exam = findLocalExam(folderPath, fileName);
+          if (!exam) return;
+          const title = await promptText('重命名考试', exam.title, '考试名称', '保存');
+          if (title === null) return;
+          try {
+            const renamed = await localFs.renameExam(localRootHandle, folderPath, fileName, title);
+            await refreshLocalState({ renderAfter: true });
+            toast(`考试已重命名：${renamed.title}`, 'success');
+          } catch (error) {
+            if (isLocalPermissionError(error)) markLocalPermissionLost();
+            if (view === 'library') render();
+            toast(localErrorMessage(error), 'warning', 4800);
+          }
+          return;
+        }
         const exam = getExam(library, target.dataset.examId);
         if (!exam) return;
         const title = await promptText('重命名考试', exam.title, '考试名称', '保存');
@@ -18548,6 +19221,24 @@ Typr["U"] = {
         return;
       }
       if (action === 'delete-exam') {
+        if (localMode && localRootHandle && localFs) {
+          const folderPath = parseLocalPathAttr(target);
+          const fileName = target.dataset.localFile || '';
+          const exam = findLocalExam(folderPath, fileName);
+          if (!exam) return;
+          const confirmed = await confirmAction('删除考试', `确定手动删除本地 HTML 文件“${exam.fileName}”吗？\n文件会从本地磁盘移除，且不可恢复。`, '确认删除');
+          if (!confirmed) return;
+          try {
+            await localFs.deleteExam(localRootHandle, folderPath, fileName);
+            await refreshLocalState({ renderAfter: true });
+            toast('考试已删除', 'success');
+          } catch (error) {
+            if (isLocalPermissionError(error)) markLocalPermissionLost();
+            if (view === 'library') render();
+            toast(localErrorMessage(error), 'warning', 4800);
+          }
+          return;
+        }
         const exam = getExam(library, target.dataset.examId);
         if (!exam) return;
         const questionCount = examQuestionCount(exam);
@@ -18659,8 +19350,23 @@ Typr["U"] = {
     });
 
     shadow.addEventListener('change', event => {
-      const select = event.target && typeof event.target.closest === 'function'
-        ? event.target.closest('[data-cxr-role="default-folder"]') : null;
+      const eventTarget = event.target && typeof event.target.closest === 'function' ? event.target : null;
+      const localSelect = eventTarget ? eventTarget.closest('[data-cxr-role="local-default-folder"]') : null;
+      if (localSelect) {
+        try {
+          const parsed = JSON.parse(localSelect.value || '[]');
+          const nextPath = Array.isArray(parsed) ? parsed.map(String) : [];
+          if (!localFs || !localFs.folderPathExists(localAllFolders, nextPath)) throw new Error('目标文件夹不存在');
+          localDefaultPath = nextPath;
+          writeLocalPrefs({ defaultPath: localDefaultPath });
+          toast(`新考试默认加入本地文件夹：${localPathLabel(localDefaultPath)}`, 'success');
+        } catch (error) {
+          toast(localErrorMessage(error), 'warning');
+          render();
+        }
+        return;
+      }
+      const select = eventTarget ? eventTarget.closest('[data-cxr-role="default-folder"]') : null;
       if (!select) return;
       try {
         setDefaultFolder(library, select.value);
@@ -18711,6 +19417,15 @@ Typr["U"] = {
     if (win && typeof win.addEventListener === 'function') win.addEventListener('resize', handleViewportResize);
     function refreshLibraryFromStorage() {
       if (view !== 'library' || currentDialog || saveTimer || offlineBusy) return;
+      if (localMode && localRootHandle && localFs) {
+        if (localRefreshPromise) return;
+        refreshLocalState({ renderAfter: true }).catch(error => {
+          if (isLocalPermissionError(error)) markLocalPermissionLost();
+          if (view === 'library') render();
+        });
+        return;
+      }
+      if (localNeedsPermission) return;
       loadLibrary();
       if (!folderExists(library, currentFolderId)) currentFolderId = ROOT_ID;
       render();
@@ -18752,13 +19467,10 @@ Typr["U"] = {
     return {
       openExam,
       saveOfflinePage,
+      initLocalLibrary,
       refreshLibrary: refreshLibraryFromStorage,
       openLibrary() {
-        loadLibrary();
-        currentFolderId = ROOT_ID;
-        currentExamId = '';
-        view = 'library';
-        render();
+        openLibraryView();
       },
       close() {
         if (saveTimer) saveNow();
@@ -18772,7 +19484,23 @@ Typr["U"] = {
         host.remove();
       },
       getState() {
-        return { view, currentFolderId, currentExamId, currentQuestionIndex, library: cloneJson(library) };
+        return {
+          view,
+          currentFolderId,
+          currentExamId,
+          currentQuestionIndex,
+          library: cloneJson(library),
+          local: {
+            supported: localSupported,
+            active: localMode,
+            needsPermission: localNeedsPermission,
+            rootName: localRootName,
+            currentPath: localCurrentPath.slice(),
+            defaultPath: localDefaultPath.slice(),
+            loading: localLoading,
+            folder: localFolder ? cloneJson(localFolder) : null
+          }
+        };
       }
     };
   }
@@ -20518,6 +21246,19 @@ Typr["U"] = {
     doc.body.appendChild(runtime);
   }
 
+  function attachReviewMeta(doc, meta) {
+    if (!doc || !meta || typeof meta !== 'object') return;
+    const head = doc.head || doc.documentElement;
+    if (!head) return;
+    Array.from(head.querySelectorAll('meta[name="cxr-review-meta"]')).forEach(node => node.remove());
+    const node = doc.createElement('meta');
+    node.setAttribute('name', 'cxr-review-meta');
+    node.setAttribute('content', JSON.stringify(meta));
+    const charset = head.querySelector('meta[charset], meta[http-equiv="Content-Type" i]');
+    if (charset && charset.parentNode === head) head.insertBefore(node, charset.nextSibling);
+    else head.insertBefore(node, head.firstChild || null);
+  }
+
   function buildOfflineDocument(sourceDoc, options = {}) {
     const questions = findQuestions(sourceDoc);
     if (!questions.length) throw new Error('当前页面没有识别到可直接保存的作业或考试内容');
@@ -20572,6 +21313,14 @@ Typr["U"] = {
     clone.querySelectorAll('[style]').forEach(cleanInlineStyle);
     absolutizeResources(clone, baseUrl);
     addOfflineUi(clone, resolvedSidebar);
+    const reviewMeta = {
+      ...(options.meta && typeof options.meta === 'object' ? options.meta : {}),
+      version: 1,
+      title,
+      questionCount: cloneQuestions.length,
+      hasSidebar: !!resolvedSidebar
+    };
+    attachReviewMeta(clone, reviewMeta);
 
     // 保持原页面里正文距离视口顶部的留白（去掉顶部栏后仍与原页对齐）
     if (cloneRoot.parentElement === clone.body && originalTop > 0) {
@@ -20912,6 +21661,897 @@ Typr["U"] = {
 (function () {
   'use strict';
 
+  const global = globalThis;
+  const HANDLE_DB_NAME = 'cxr_local_fs_v1';
+  const HANDLE_STORE = 'handles';
+  const ROOT_HANDLE_KEY = 'root';
+
+  let handleDbPromise = null;
+
+  function pickerInfo() {
+    try {
+      if (typeof showDirectoryPicker === 'function') {
+        const ctx = typeof unsafeWindow !== 'undefined' ? unsafeWindow : global;
+        return { fn: showDirectoryPicker, ctx };
+      }
+    } catch (_) {}
+    try {
+      if (typeof unsafeWindow !== 'undefined' && typeof unsafeWindow.showDirectoryPicker === 'function') {
+        return { fn: unsafeWindow.showDirectoryPicker, ctx: unsafeWindow };
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  function isSupported() {
+    return !!pickerInfo();
+  }
+
+  function openHandleDb() {
+    if (handleDbPromise) return handleDbPromise;
+    handleDbPromise = new Promise((resolve, reject) => {
+      if (typeof indexedDB === 'undefined') {
+        reject(new Error('当前浏览器不支持本地目录记忆'));
+        return;
+      }
+      let request;
+      try {
+        request = indexedDB.open(HANDLE_DB_NAME, 1);
+      } catch (error) {
+        reject(error);
+        return;
+      }
+      request.onupgradeneeded = () => {
+        const db = request.result;
+        if (!db.objectStoreNames.contains(HANDLE_STORE)) db.createObjectStore(HANDLE_STORE);
+      };
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error || new Error('无法打开本地目录存储'));
+    });
+    handleDbPromise.catch(() => { handleDbPromise = null; });
+    return handleDbPromise;
+  }
+
+  async function handleStoreRequest(mode, operation) {
+    const db = await openHandleDb();
+    return await new Promise((resolve, reject) => {
+      const tx = db.transaction(HANDLE_STORE, mode);
+      let result;
+      try {
+        result = operation(tx.objectStore(HANDLE_STORE));
+      } catch (error) {
+        reject(error);
+        return;
+      }
+      tx.oncomplete = () => resolve(result && 'result' in result ? result.result : undefined);
+      tx.onerror = () => reject(tx.error || new Error('本地目录存储操作失败'));
+      tx.onabort = () => reject(tx.error || new Error('本地目录存储操作被中止'));
+    });
+  }
+
+  async function persistRootHandle(handle) {
+    if (!handle) throw new Error('没有可保存的本地目录');
+    await handleStoreRequest('readwrite', store => store.put(handle, ROOT_HANDLE_KEY));
+    return true;
+  }
+
+  async function readRootHandle() {
+    try {
+      const value = await handleStoreRequest('readonly', store => store.get(ROOT_HANDLE_KEY));
+      return value || null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  async function clearRootHandle() {
+    try {
+      await handleStoreRequest('readwrite', store => store.delete(ROOT_HANDLE_KEY));
+    } catch (_) {}
+    return true;
+  }
+
+  async function queryRootPermission(handle) {
+    if (!handle) return 'denied';
+    if (typeof handle.queryPermission !== 'function') return 'granted';
+    try {
+      return await handle.queryPermission({ mode: 'readwrite' });
+    } catch (_) {
+      return 'prompt';
+    }
+  }
+
+  async function requestRootPermission(handle) {
+    if (!handle) return false;
+    if (typeof handle.requestPermission !== 'function') return true;
+    try {
+      return (await handle.requestPermission({ mode: 'readwrite' })) === 'granted';
+    } catch (_) {
+      return false;
+    }
+  }
+
+  async function restoreRootHandle() {
+    const handle = await readRootHandle();
+    if (!handle) return null;
+    const permission = await queryRootPermission(handle);
+    return { handle, permission };
+  }
+
+  async function pickRootDirectory() {
+    const picker = pickerInfo();
+    if (!picker) throw new Error('当前浏览器不支持选择本地文件夹，请使用 Chrome 或 Edge');
+    let handle;
+    try {
+      handle = await picker.fn.call(picker.ctx, { mode: 'readwrite', id: 'cxr-review-root' });
+    } catch (error) {
+      if (error && error.name === 'AbortError') return null;
+      throw error;
+    }
+    await persistRootHandle(handle);
+    return handle;
+  }
+
+  function validateFolderName(value) {
+    const raw = String(value == null ? '' : value).trim();
+    if (!raw) return '文件夹名称不能为空';
+    if (raw === '.' || raw === '..') return '文件夹名称不能是 . 或 ..';
+    if (/[\u0000-\u001f<>:"/\\|?*]/.test(raw)) return '文件夹名称不能包含 \\ / : * ? " < > |';
+    if (/[. ]$/.test(raw)) return '文件夹名称末尾不能是空格或点';
+    if (raw.length > 120) return '文件夹名称太长';
+    return '';
+  }
+
+  function sanitizeFileName(value) {
+    const name = String(value == null ? '' : value)
+      .replace(/\.html?$/i, '')
+      .replace(/[\u0000-\u001f<>:"/\\|?*]+/g, '_')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .replace(/[. ]+$/g, '')
+      .slice(0, 120);
+    return name || '学习通复习页';
+  }
+
+  function isHtmlFile(name) {
+    return /\.html?$/i.test(String(name || '')) && !String(name || '').startsWith('.');
+  }
+
+  function isHiddenFolderName(name) {
+    const value = String(name || '');
+    if (!value || value.startsWith('.')) return true;
+    return /_files$/i.test(value) || value === '_files';
+  }
+
+  function isCompanionResourceFolder(name, htmlBaseNames) {
+    if (!Array.isArray(htmlBaseNames) || !htmlBaseNames.length) return false;
+    return htmlBaseNames.some(base => {
+      if (!base) return false;
+      return name === `${base}-复习资料` || name === `${base}_files` || name === `${base}.files`;
+    });
+  }
+
+  function pathEquals(left, right) {
+    const a = Array.isArray(left) ? left : [];
+    const b = Array.isArray(right) ? right : [];
+    if (a.length !== b.length) return false;
+    for (let index = 0; index < a.length; index += 1) {
+      if (String(a[index]) !== String(b[index])) return false;
+    }
+    return true;
+  }
+
+  function folderPathExists(folders, path) {
+    const target = Array.isArray(path) ? path : [];
+    return (folders || []).some(folder => pathEquals(folder.path, target));
+  }
+
+  async function getDirByPath(root, path, create = false) {
+    let current = root;
+    for (const segment of arraySegments(path)) {
+      current = await current.getDirectoryHandle(segment, { create: !!create });
+    }
+    return current;
+  }
+
+  async function tryGetDir(root, path, create = false) {
+    try {
+      return await getDirByPath(root, path, create);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function arraySegments(path) {
+    if (!Array.isArray(path)) return [];
+    return path.map(segment => String(segment)).filter(Boolean);
+  }
+
+  function decodeHtmlEntities(value) {
+    return String(value == null ? '' : value)
+      .replace(/&quot;/g, '"')
+      .replace(/&#34;/g, '"')
+      .replace(/&#39;/g, "'")
+      .replace(/&apos;/g, "'")
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>')
+      .replace(/&amp;/g, '&');
+  }
+
+  function encodeHtmlAttribute(value) {
+    return String(value == null ? '' : value)
+      .replace(/&/g, '&amp;')
+      .replace(/"/g, '&quot;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;');
+  }
+
+  function parseMetaFromHtml(text) {
+    const tags = String(text || '').match(/<meta\b[^>]*>/gi) || [];
+    for (const tag of tags) {
+      if (!/\bname\s*=\s*["']cxr-review-meta["']/i.test(tag)) continue;
+      const contentMatch = tag.match(/\bcontent\s*=\s*(["'])([\s\S]*?)\1/i);
+      if (!contentMatch) continue;
+      try {
+        const data = JSON.parse(decodeHtmlEntities(contentMatch[2]));
+        if (data && typeof data === 'object') return data;
+      } catch (_) {}
+    }
+    return null;
+  }
+
+  function extractTitleTag(text) {
+    const match = String(text || '').match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+    return match ? decodeHtmlEntities(match[1]).replace(/\s+/g, ' ').trim() : '';
+  }
+
+  function fallbackQuestionCount(text) {
+    const html = String(text || '');
+    const questionLi = html.match(/class\s*=\s*["'][^"']*\bquestionLi\b[^"']*["']/gi);
+    if (questionLi && questionLi.length) return questionLi.length;
+    const timu = html.match(/class\s*=\s*["'][^"']*\bTiMu\b[^"']*["']/gi);
+    if (timu && timu.length) return Math.max(0, timu.length - 1);
+    return 0;
+  }
+
+  async function readMetaFromFile(file) {
+    if (!file) return null;
+    try {
+      const head = await file.slice(0, Math.min(file.size || 0, 32768)).text();
+      return parseMetaFromHtml(head);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  async function readExamFileInfo(file, fileName) {
+    const baseName = String(fileName || '').replace(/\.html?$/i, '') || '未命名考试';
+    let meta = null;
+    let textForFallback = '';
+    try {
+      meta = await readMetaFromFile(file);
+      if (!meta) {
+        const size = Math.min(file.size || 0, 300000);
+        textForFallback = await file.slice(0, size).text();
+        meta = parseMetaFromHtml(textForFallback);
+        if (!meta && file.size > 300000) {
+          meta = parseMetaFromHtml(await file.text());
+        }
+      }
+    } catch (_) {}
+    let fallbackTitle = '';
+    if (!meta) {
+      if (!textForFallback) {
+        try { textForFallback = await file.slice(0, Math.min(file.size || 0, 120000)).text(); } catch (_) {}
+      }
+      fallbackTitle = extractTitleTag(textForFallback);
+    }
+    const title = String((meta && meta.title) || fallbackTitle || baseName).replace(/\s+/g, ' ').trim() || baseName;
+    const questionCount = meta && Number.isFinite(Number(meta.questionCount))
+      ? Math.max(0, Math.floor(Number(meta.questionCount)))
+      : fallbackQuestionCount(textForFallback);
+    const savedAt = meta && Number.isFinite(Number(meta.savedAt)) ? Number(meta.savedAt) : (Number(file.lastModified) || Date.now());
+    return {
+      fileName,
+      title,
+      questionCount,
+      savedAt,
+      modifiedAt: Number(file.lastModified) || savedAt,
+      size: Number(file.size) || 0,
+      sourceUrl: String((meta && meta.sourceUrl) || ''),
+      sourceKey: String((meta && (meta.sourceKey || meta.sourceUrl)) || ''),
+      extractionSource: (meta && meta.extractionSource) || 'page',
+      hasMeta: !!meta,
+      hasSidebar: !(meta && meta.hasSidebar === false)
+    };
+  }
+
+  async function readFolder(root, path) {
+    if (!root) throw new Error('还没有选择本地目录');
+    const currentPath = arraySegments(path);
+    const dir = await getDirByPath(root, currentPath);
+    const folders = [];
+    const exams = [];
+    const dirEntries = [];
+    for await (const [name, entry] of dir.entries()) dirEntries.push([name, entry]);
+    const htmlBaseNames = dirEntries
+      .filter(([name, entry]) => entry.kind === 'file' && isHtmlFile(name))
+      .map(([name]) => name.replace(/\.html?$/i, ''));
+    for (const [name, entry] of dirEntries) {
+      if (entry.kind === 'directory') {
+        if (isHiddenFolderName(name) || isCompanionResourceFolder(name, htmlBaseNames)) continue;
+        folders.push({
+          name,
+          path: [...currentPath, name]
+        });
+        continue;
+      }
+      if (!isHtmlFile(name)) continue;
+      try {
+        const file = await entry.getFile();
+        const info = await readExamFileInfo(file, name);
+        info.folderPath = currentPath.slice();
+        exams.push(info);
+      } catch (_) {}
+    }
+    folders.sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'));
+    exams.sort((a, b) => b.savedAt - a.savedAt || a.title.localeCompare(b.title, 'zh-CN'));
+    return {
+      name: currentPath.length ? currentPath[currentPath.length - 1] : root.name,
+      path: currentPath,
+      folders,
+      exams
+    };
+  }
+
+  async function listAllFolders(root) {
+    if (!root) return { folders: [], totals: { folders: 0, html: 0 } };
+    const folders = [];
+    let totalHtml = 0;
+    const rootName = root.name || '本地文件夹';
+    async function walk(dir, path) {
+      const childDirs = [];
+      let htmlCount = 0;
+      const dirEntries = [];
+      for await (const [name, entry] of dir.entries()) dirEntries.push([name, entry]);
+      const htmlBaseNames = dirEntries
+        .filter(([name, entry]) => entry.kind === 'file' && isHtmlFile(name))
+        .map(([name]) => name.replace(/\.html?$/i, ''));
+      for (const [name, entry] of dirEntries) {
+        if (entry.kind === 'directory') {
+          if (!isHiddenFolderName(name) && !isCompanionResourceFolder(name, htmlBaseNames)) {
+            childDirs.push({ name, entry });
+          }
+        } else if (isHtmlFile(name)) {
+          htmlCount += 1;
+        }
+      }
+      childDirs.sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'));
+      folders.push({
+        path: path.slice(),
+        pathKey: path.join('/'),
+        name: path.length ? path[path.length - 1] : rootName,
+        label: [rootName, ...path].join(' / '),
+        depth: path.length,
+        directFolderCount: childDirs.length,
+        directHtmlCount: htmlCount
+      });
+      totalHtml += htmlCount;
+      for (const child of childDirs) {
+        await walk(child.entry, [...path, child.name]);
+      }
+    }
+    await walk(root, []);
+    return {
+      folders,
+      totals: { folders: Math.max(0, folders.length - 1), html: totalHtml }
+    };
+  }
+
+  async function entryExists(dir, name) {
+    for await (const entryName of dir.keys()) {
+      if (entryName === name) return true;
+    }
+    return false;
+  }
+
+  async function createFolder(root, parentPath, rawName) {
+    const name = String(rawName == null ? '' : rawName).trim();
+    const error = validateFolderName(name);
+    if (error) throw new Error(error);
+    const parent = await getDirByPath(root, arraySegments(parentPath));
+    if (await entryExists(parent, name)) throw new Error('当前文件夹里已经有同名文件或文件夹');
+    const created = await parent.getDirectoryHandle(name, { create: true });
+    return { name: created.name, path: [...arraySegments(parentPath), name] };
+  }
+
+  async function countEntries(dir) {
+    let count = 0;
+    for await (const _ of dir.keys()) count += 1;
+    return count;
+  }
+
+  async function deleteFolder(root, parentPath, folderName) {
+    const parent = await getDirByPath(root, arraySegments(parentPath));
+    const name = String(folderName || '');
+    if (!name) throw new Error('找不到这个文件夹');
+    const target = await parent.getDirectoryHandle(name);
+    if (await countEntries(target) > 0) {
+      throw new Error('文件夹里还有内容，请先移走或删除里面的考试和子文件夹');
+    }
+    await parent.removeEntry(name);
+    return true;
+  }
+
+  async function copyDirectoryRecursive(sourceDir, targetDir) {
+    for await (const [name, entry] of sourceDir.entries()) {
+      if (entry.kind === 'directory') {
+        const child = await targetDir.getDirectoryHandle(name, { create: true });
+        await copyDirectoryRecursive(entry, child);
+      } else {
+        const file = await entry.getFile();
+        const targetFile = await targetDir.getFileHandle(name, { create: true });
+        const writable = await targetFile.createWritable();
+        try {
+          await writable.write(await file.arrayBuffer());
+          await writable.close();
+        } catch (error) {
+          try { await writable.abort(); } catch (_) {}
+          throw error;
+        }
+      }
+    }
+  }
+
+  async function renameFolder(root, parentPath, oldName, rawNewName) {
+    const name = String(rawNewName == null ? '' : rawNewName).trim();
+    const error = validateFolderName(name);
+    if (error) throw new Error(error);
+    const oldFolderName = String(oldName || '');
+    if (name === oldFolderName) return true;
+    const parent = await getDirByPath(root, arraySegments(parentPath));
+    if (await entryExists(parent, name)) throw new Error('当前文件夹里已经有同名文件或文件夹');
+    const source = await parent.getDirectoryHandle(oldFolderName);
+    const target = await parent.getDirectoryHandle(name, { create: true });
+    try {
+      await copyDirectoryRecursive(source, target);
+      await parent.removeEntry(oldFolderName, { recursive: true });
+    } catch (error) {
+      try { await parent.removeEntry(name, { recursive: true }); } catch (_) {}
+      throw error;
+    }
+    return true;
+  }
+
+  async function writeTextFile(dir, fileName, text) {
+    const fileHandle = await dir.getFileHandle(fileName, { create: true });
+    const writable = await fileHandle.createWritable();
+    try {
+      await writable.write(String(text));
+      await writable.close();
+    } catch (error) {
+      try { await writable.abort(); } catch (_) {}
+      throw error;
+    }
+    return fileHandle;
+  }
+
+  async function tryGetFile(dir, name) {
+    try {
+      return await dir.getFileHandle(name);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  async function moveExam(root, sourceFolderPath, fileName, targetFolderPath) {
+    const sourcePath = arraySegments(sourceFolderPath);
+    const targetPath = arraySegments(targetFolderPath);
+    if (pathEquals(sourcePath, targetPath)) return true;
+    const sourceDir = await getDirByPath(root, sourcePath);
+    const targetDir = await getDirByPath(root, targetPath);
+    if (await entryExists(targetDir, fileName)) {
+      throw new Error(`目标文件夹里已经有同名文件：${fileName}`);
+    }
+    const sourceFile = await (await sourceDir.getFileHandle(fileName)).getFile();
+    const targetFile = await targetDir.getFileHandle(fileName, { create: true });
+    const writable = await targetFile.createWritable();
+    try {
+      await writable.write(await sourceFile.arrayBuffer());
+      await writable.close();
+    } catch (error) {
+      try { await writable.abort(); } catch (_) {}
+      try { await targetDir.removeEntry(fileName); } catch (_) {}
+      throw error;
+    }
+    try {
+      await sourceDir.removeEntry(fileName);
+    } catch (error) {
+      try { await targetDir.removeEntry(fileName); } catch (_) {}
+      throw error;
+    }
+    return true;
+  }
+
+  function updateHtmlTitle(html, newTitle) {
+    const escapedTitle = String(newTitle || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    let output = String(html || '');
+    if (/<title[^>]*>[\s\S]*?<\/title>/i.test(output)) {
+      output = output.replace(/<title[^>]*>[\s\S]*?<\/title>/i, `<title>${escapedTitle}</title>`);
+    }
+    if (/\bname\s*=\s*["']cxr-review-meta["']/i.test(output)) {
+      output = output.replace(/<meta\b[^>]*>/gi, tag => {
+        if (!/\bname\s*=\s*["']cxr-review-meta["']/i.test(tag)) return tag;
+        const contentMatch = tag.match(/\bcontent\s*=\s*(["'])([\s\S]*?)\1/i);
+        if (!contentMatch) return tag;
+        try {
+          const data = JSON.parse(decodeHtmlEntities(contentMatch[2]));
+          data.title = newTitle;
+          const nextTag = tag.replace(contentMatch[0], `content="${encodeHtmlAttribute(JSON.stringify(data))}"`);
+          return nextTag;
+        } catch (_) {
+          return tag;
+        }
+      });
+    }
+    return output;
+  }
+
+  async function renameExam(root, folderPath, oldFileName, rawNewTitle) {
+    const dir = await getDirByPath(root, arraySegments(folderPath));
+    const newTitle = String(rawNewTitle == null ? '' : rawNewTitle).trim();
+    if (!newTitle) throw new Error('考试名称不能为空');
+    const base = sanitizeFileName(newTitle);
+    const nextFileName = `${base}.html`;
+    const sourceHandle = await dir.getFileHandle(oldFileName);
+    const html = await (await sourceHandle.getFile()).text();
+    const updated = updateHtmlTitle(html, newTitle);
+    if (nextFileName !== oldFileName && await entryExists(dir, nextFileName)) {
+      throw new Error(`当前文件夹里已经有同名文件：${nextFileName}`);
+    }
+    await writeTextFile(dir, nextFileName, updated);
+    if (nextFileName !== oldFileName) {
+      try {
+        await dir.removeEntry(oldFileName);
+      } catch (error) {
+        try { await dir.removeEntry(nextFileName); } catch (_) {}
+        throw error;
+      }
+    }
+    return { fileName: nextFileName, title: newTitle };
+  }
+
+  async function deleteExam(root, folderPath, fileName) {
+    const dir = await getDirByPath(root, arraySegments(folderPath));
+    await dir.removeEntry(fileName);
+    return true;
+  }
+
+  function normalizeSourceUrl(value) {
+    return String(value || '').trim();
+  }
+
+  function metaMatchesExam(meta, info) {
+    if (!meta) return false;
+    const sourceUrl = normalizeSourceUrl(info.sourceUrl);
+    const sourceKey = normalizeSourceUrl(info.sourceKey || info.sourceUrl);
+    const metaSource = normalizeSourceUrl(meta.sourceUrl);
+    const metaKey = normalizeSourceUrl(meta.sourceKey || meta.sourceUrl);
+    if (sourceUrl && metaSource && sourceUrl === metaSource) return true;
+    if (sourceKey && metaKey && sourceKey === metaKey) return true;
+    if (meta.title && info.title && String(meta.title) === String(info.title) && (!sourceUrl || !metaSource)) return true;
+    return false;
+  }
+
+  async function findHtmlByExamInfo(root, info) {
+    const rootName = root.name || '';
+    let found = null;
+    async function walk(dir, path) {
+      if (found) return;
+      const childDirs = [];
+      for await (const [name, entry] of dir.entries()) {
+        if (found) return;
+        if (entry.kind === 'directory') {
+          if (!isHiddenFolderName(name)) childDirs.push(entry);
+          continue;
+        }
+        if (!isHtmlFile(name)) continue;
+        try {
+          const file = await entry.getFile();
+          const meta = await readMetaFromFile(file);
+          if (metaMatchesExam(meta, info)) {
+            found = { folderPath: path.slice(), folderLabel: [rootName, ...path].join(' / '), fileName: name };
+            return;
+          }
+        } catch (_) {}
+      }
+      for (const child of childDirs) {
+        await walk(child, [...path, child.name]);
+        if (found) return;
+      }
+    }
+    await walk(root, []);
+    return found;
+  }
+
+  function looksLikeRelativeHtml(html) {
+    if (/<(?:link|script|img|source|video|audio|iframe|embed|object)\b[^>]*\b(?:href|src|poster|data)\s*=\s*["'](?!\s*(?:https?:|data:|blob:|#|javascript:|mailto:|tel:|\/\/))(?!\s*["'])[^"']+["']/i.test(html)) return true;
+    if (/url\(\s*['"]?(?!\s*(?:https?:|data:|blob:|#|\/\/|about:))[^)'"]+/i.test(html)) return true;
+    return false;
+  }
+
+  function guessMime(name) {
+    const value = String(name || '').toLowerCase().split(/[?#]/)[0];
+    if (/\.png$/.test(value)) return 'image/png';
+    if (/\.jpe?g$/.test(value)) return 'image/jpeg';
+    if (/\.gif$/.test(value)) return 'image/gif';
+    if (/\.webp$/.test(value)) return 'image/webp';
+    if (/\.svg$/.test(value)) return 'image/svg+xml';
+    if (/\.ico$/.test(value)) return 'image/x-icon';
+    if (/\.woff2$/.test(value)) return 'font/woff2';
+    if (/\.woff$/.test(value)) return 'font/woff';
+    if (/\.ttf$/.test(value)) return 'font/ttf';
+    if (/\.otf$/.test(value)) return 'font/otf';
+    if (/\.eot$/.test(value)) return 'application/vnd.ms-fontobject';
+    if (/\.css$/.test(value)) return 'text/css';
+    return 'application/octet-stream';
+  }
+
+  function bufferToDataUrl(buffer, mime) {
+    const bytes = new Uint8Array(buffer);
+    let binary = '';
+    const chunk = 0x8000;
+    for (let index = 0; index < bytes.length; index += chunk) {
+      binary += String.fromCharCode.apply(null, bytes.subarray(index, index + chunk));
+    }
+    return `data:${(mime || 'application/octet-stream').split(';')[0].trim() || 'application/octet-stream'};base64,${btoa(binary)}`;
+  }
+
+  function resolveRelativePath(basePath, rawValue) {
+    let value = String(rawValue || '').trim();
+    if (!value) return null;
+    value = value.split('#')[0].split('?')[0];
+    if (!value) return null;
+    try { value = decodeURIComponent(value); } catch (_) {}
+    if (/^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(value)) return null;
+    const stack = value.startsWith('/') ? [] : arraySegments(basePath);
+    value = value.replace(/\\/g, '/');
+    for (const part of value.split('/')) {
+      if (!part || part === '.') continue;
+      if (part === '..') {
+        if (!stack.length) return null;
+        stack.pop();
+        continue;
+      }
+      stack.push(part);
+    }
+    return stack;
+  }
+
+  async function getFileHandleAtPath(root, path) {
+    if (!path || !path.length) return null;
+    const dir = await tryGetDir(root, path.slice(0, -1));
+    if (!dir) return null;
+    return await tryGetFile(dir, path[path.length - 1]);
+  }
+
+  async function inlineRelativeCss(css, cssFolderPath, root, caches) {
+    const textValue = String(css || '');
+    if (!/url\(/i.test(textValue)) return textValue;
+    const regex = /url\(\s*(['"]?)([^)'"]+)\1\s*\)/gi;
+    const matches = Array.from(textValue.matchAll(regex));
+    if (!matches.length) return textValue;
+    const replacements = new Map();
+    for (const match of matches) {
+      const whole = match[0];
+      if (replacements.has(whole)) continue;
+      const raw = String(match[2] || '').trim();
+      if (!raw || /^(?:data:|#|about:|javascript:|mailto:|tel:|https?:|blob:|\/\/)/i.test(raw)) {
+        replacements.set(whole, whole);
+        continue;
+      }
+      const resolved = resolveRelativePath(cssFolderPath, raw);
+      if (!resolved) {
+        replacements.set(whole, whole);
+        continue;
+      }
+      const key = resolved.join('/');
+      let dataUrl = '';
+      if (caches.assets.has(key)) {
+        dataUrl = await caches.assets.get(key);
+      } else {
+        const pending = (async () => {
+          try {
+            const fileHandle = await getFileHandleAtPath(root, resolved);
+            if (!fileHandle) return '';
+            const file = await fileHandle.getFile();
+            return bufferToDataUrl(await file.arrayBuffer(), file.type || guessMime(file.name));
+          } catch (_) {
+            return '';
+          }
+        })();
+        caches.assets.set(key, pending);
+        dataUrl = await pending;
+      }
+      replacements.set(whole, dataUrl ? `url("${dataUrl}")` : whole);
+    }
+    return textValue.replace(regex, whole => replacements.get(whole) || whole);
+  }
+
+  async function materializeHtml(root, folderPath, html) {
+    if (!looksLikeRelativeHtml(html)) return html;
+    const doc = new DOMParser().parseFromString(html, 'text/html');
+    const base = doc.querySelector('base');
+    if (base) base.remove();
+    const caches = { assets: new Map(), css: new Map() };
+    const links = Array.from(doc.querySelectorAll('link[rel~="stylesheet" i]'));
+    for (const link of links) {
+      const href = link.getAttribute('href') || '';
+      if (!href || /^(?:https?:|data:|blob:|\/\/)/i.test(href)) continue;
+      const resolved = resolveRelativePath(folderPath, href);
+      if (!resolved) {
+        link.remove();
+        continue;
+      }
+      const key = resolved.join('/');
+      let cssText = '';
+      if (caches.css.has(key)) {
+        cssText = await caches.css.get(key);
+      } else {
+        const pending = (async () => {
+          try {
+            const fileHandle = await getFileHandleAtPath(root, resolved);
+            if (!fileHandle) return '';
+            return await (await fileHandle.getFile()).text();
+          } catch (_) {
+            return '';
+          }
+        })();
+        caches.css.set(key, pending);
+        cssText = await pending;
+      }
+      if (!cssText) {
+        link.remove();
+        continue;
+      }
+      const inlineCss = await inlineRelativeCss(cssText, resolved.slice(0, -1), root, caches);
+      const style = doc.createElement('style');
+      style.textContent = inlineCss;
+      link.replaceWith(style);
+    }
+    const inlineStyles = Array.from(doc.querySelectorAll('style'));
+    for (const style of inlineStyles) {
+      const content = style.textContent || '';
+      if (!/url\(/i.test(content)) continue;
+      style.textContent = await inlineRelativeCss(content, folderPath, root, caches);
+    }
+    const styledNodes = Array.from(doc.querySelectorAll('[style*="url(" i]'));
+    for (const node of styledNodes) {
+      const current = node.getAttribute('style') || '';
+      const next = await inlineRelativeCss(current, folderPath, root, caches);
+      if (next !== current) node.setAttribute('style', next);
+    }
+    const media = Array.from(doc.querySelectorAll('img[src], source[src], video[poster], audio[src]'));
+    for (const node of media) {
+      const attr = node.tagName === 'VIDEO' ? 'poster' : 'src';
+      const value = node.getAttribute(attr) || '';
+      if (!value || /^(?:https?:|data:|blob:|\/\/)/i.test(value)) continue;
+      const resolved = resolveRelativePath(folderPath, value);
+      if (!resolved) continue;
+      const key = resolved.join('/');
+      let dataUrl = '';
+      if (caches.assets.has(key)) {
+        dataUrl = await caches.assets.get(key);
+      } else {
+        const pending = (async () => {
+          try {
+            const fileHandle = await getFileHandleAtPath(root, resolved);
+            if (!fileHandle) return '';
+            const file = await fileHandle.getFile();
+            return bufferToDataUrl(await file.arrayBuffer(), file.type || guessMime(file.name));
+          } catch (_) {
+            return '';
+          }
+        })();
+        caches.assets.set(key, pending);
+        dataUrl = await pending;
+      }
+      if (dataUrl) node.setAttribute(attr, dataUrl);
+      else node.removeAttribute(attr);
+    }
+    const scripts = Array.from(doc.querySelectorAll('script[src]'));
+    for (const script of scripts) {
+      const src = script.getAttribute('src') || '';
+      if (!/^(?:https?:|data:|blob:|\/\/)/i.test(src)) script.remove();
+    }
+    return '<!doctype html>\n' + doc.documentElement.outerHTML;
+  }
+
+  async function readExamHtml(root, folderPath, fileName) {
+    const dir = await getDirByPath(root, arraySegments(folderPath));
+    const file = await (await dir.getFileHandle(fileName)).getFile();
+    const html = await file.text();
+    return await materializeHtml(root, arraySegments(folderPath), html);
+  }
+
+  async function saveExamHtml(root, html, info = {}) {
+    if (!root) throw new Error('还没有选择本地目录');
+    const title = String(info.title || '未命名考试').trim() || '未命名考试';
+    const sourceUrl = normalizeSourceUrl(info.sourceUrl);
+    const sourceKey = normalizeSourceUrl(info.sourceKey || info.sourceUrl);
+    const existing = await findHtmlByExamInfo(root, { title, sourceUrl, sourceKey });
+    let targetDir;
+    let targetFolderPath;
+    let fileName;
+    if (existing) {
+      targetFolderPath = existing.folderPath;
+      targetDir = await getDirByPath(root, targetFolderPath);
+      fileName = existing.fileName;
+    } else {
+      const wantedPath = arraySegments(info.defaultPath);
+      targetDir = await tryGetDir(root, wantedPath) || root;
+      targetFolderPath = targetDir === root ? [] : wantedPath;
+      const baseName = sanitizeFileName(title);
+      fileName = `${baseName}.html`;
+      let attempt = 1;
+      while (true) {
+        const existingHandle = await tryGetFile(targetDir, fileName);
+        if (!existingHandle) break;
+        const existingFile = await existingHandle.getFile();
+        const existingMeta = await readMetaFromFile(existingFile);
+        if (existingMeta && metaMatchesExam(existingMeta, { title, sourceUrl, sourceKey })) break;
+        if (!existingMeta) {
+          const head = await existingFile.slice(0, Math.min(existingFile.size || 0, 65536)).text();
+          const existingTitle = extractTitleTag(head);
+          if (existingTitle && existingTitle === title) break;
+        }
+        attempt += 1;
+        fileName = `${baseName} (${attempt}).html`;
+      }
+    }
+    await writeTextFile(targetDir, fileName, String(html));
+    return {
+      folderPath: targetFolderPath,
+      folderLabel: [root.name || '本地文件夹', ...targetFolderPath].join(' / '),
+      fileName
+    };
+  }
+
+  global.CxrLocalFs = {
+    isSupported,
+    pickRootDirectory,
+    persistRootHandle,
+    readRootHandle,
+    clearRootHandle,
+    restoreRootHandle,
+    queryRootPermission,
+    requestRootPermission,
+    validateFolderName,
+    sanitizeFileName,
+    isHtmlFile,
+    isHiddenFolderName,
+    pathEquals,
+    folderPathExists,
+    readFolder,
+    listAllFolders,
+    createFolder,
+    renameFolder,
+    deleteFolder,
+    moveExam,
+    renameExam,
+    deleteExam,
+    saveExamHtml,
+    readExamHtml,
+    parseMetaFromHtml,
+    updateHtmlTitle,
+    resolveRelativePath,
+    materializeHtml
+  };
+})();
+
+(function () {
+  'use strict';
+
   const core = globalThis.CxrReviewCore;
   if (!core || isInIframe) return;
 
@@ -20929,6 +22569,7 @@ Typr["U"] = {
 
   const CXR_LIBRARY_KEY = 'cxr_review_library_v1';
   const CXR_DOCK_POSITION_KEY = 'cxr_review_dock_position_v1';
+  const CXR_LOCAL_PREFS_KEY = 'cxr_review_local_prefs_v1';
   const CXR_REVIEW_TAB_HASH = '#cxr-review-library';
   const cxrImageDataUrlCache = new Map();
   let reviewApp = null;
@@ -20960,12 +22601,13 @@ Typr["U"] = {
     }
   }
 
-  async function cxrBuildStoredOfflinePage() {
+  async function cxrBuildStoredOfflinePage(context = {}) {
     if (!globalThis.CxrOfflinePage || typeof globalThis.CxrOfflinePage.buildStoredOfflinePage !== 'function') {
       throw new Error('离线复习页模块没有加载');
     }
     return await globalThis.CxrOfflinePage.buildStoredOfflinePage(document, {
-      title: cxrFindTitle({})
+      title: cxrFindTitle({}),
+      meta: context && typeof context === 'object' ? context : {}
     });
   }
 
@@ -21443,7 +23085,9 @@ Typr["U"] = {
       deleteOfflinePage: cxrDeleteOfflinePage,
       sourceInfo: () => ({ ...cxrSourceInfo(false), extractionSource: 'page' }),
       dockStorageRead: () => cxrReadStorageRaw(CXR_DOCK_POSITION_KEY),
-      dockStorageWrite: serialized => cxrWriteStorageRaw(CXR_DOCK_POSITION_KEY, serialized)
+      dockStorageWrite: serialized => cxrWriteStorageRaw(CXR_DOCK_POSITION_KEY, serialized),
+      localPrefsRead: () => cxrReadStorageRaw(CXR_LOCAL_PREFS_KEY),
+      localPrefsWrite: serialized => cxrWriteStorageRaw(CXR_LOCAL_PREFS_KEY, serialized)
     };
     if (standalone) {
       settings.standalone = true;
@@ -21452,9 +23096,15 @@ Typr["U"] = {
       settings.openLibraryTab = cxrOpenReviewTab;
     }
     reviewApp = core.createReviewApp(settings);
+    const initLocal = typeof reviewApp.initLocalLibrary === 'function'
+      ? reviewApp.initLocalLibrary()
+      : Promise.resolve(false);
     if (standalone) {
-      if (reviewTarget.examId) reviewApp.openExam(reviewTarget.examId);
-      else reviewApp.openLibrary();
+      const start = () => {
+        if (reviewTarget.examId) reviewApp.openExam(reviewTarget.examId);
+        else reviewApp.openLibrary();
+      };
+      Promise.resolve(initLocal).then(start, start);
     }
   }
 
