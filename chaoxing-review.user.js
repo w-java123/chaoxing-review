@@ -2,7 +2,7 @@
 // @name         学习通题目导出-本地复习版
 // @namespace    local.chaoxing-review
 // @license      GPL-3.0
-// @version      1.18.0
+// @version      1.19.0
 // @run-at       document-start
 // @description  学习通考试与作业复习：保留本地复习库；按 Ctrl+S 把当前作业/考试保存为空白离线复习页（只含题目内容、默认未作答）；复习库可选择本地文件夹作为根目录，像文件管理器一样读取目录结构、新建/移动文件夹和 HTML，点条目直接打开复习。
 // @homepageURL  https://github.com/w-java123/chaoxing-review
@@ -18002,29 +18002,6 @@ Typr["U"] = {
       ) || null;
     }
 
-    function pickLocalFolder(exam) {
-      const currentKey = localPathKey(localCurrentPath);
-      const optionsList = (localAllFolders.length ? localAllFolders : [{ path: [], name: localRootName || '本地文件夹', depth: 0 }])
-        .filter(folder => localPathKey(folder.path) !== currentKey);
-      if (!optionsList.length) return null;
-      const optionsHtml = optionsList.map((folder, index) => {
-        const value = JSON.stringify(Array.isArray(folder.path) ? folder.path : []);
-        const indent = '\u3000'.repeat(Number(folder.depth) || 0);
-        return `<option value="${escapeHtml(value)}"${index === 0 ? ' selected' : ''}>${indent}${escapeHtml(folder.name || '')}</option>`;
-      }).join('');
-      return openDialog({
-        title: `移动“${exam.title}”`,
-        confirmText: '移到这个文件夹',
-        bodyHtml: `<select class="cxr-dialog-select" data-dialog-input>${optionsHtml}</select>`,
-        read: root => {
-          const raw = root.querySelector('[data-dialog-input]').value;
-          const parsed = JSON.parse(raw || '[]');
-          return Array.isArray(parsed) ? parsed : [];
-        },
-        validate: value => localFs.folderPathExists(localAllFolders, value) ? '' : '目标文件夹不存在'
-      });
-    }
-
     function renderBreadcrumbs() {
       const path = getFolderPath(library, currentFolderId);
       return path.map((folder, index) => {
@@ -18164,7 +18141,7 @@ Typr["U"] = {
           <div class="cxr-row-offline"><span class="cxr-offline-pill">${pillLabel}</span></div>
           <div class="cxr-row-actions">
             <button type="button" class="cxr-link-btn cxr-link-primary" data-cxr-action="open-local-exam" data-local-path="${folderPathValue}" data-local-file="${fileNameValue}">打开复习页</button>
-            <button type="button" class="cxr-link-btn" data-cxr-action="move-exam" data-local-path="${folderPathValue}" data-local-file="${fileNameValue}">移动</button>
+            <button type="button" class="cxr-link-btn" data-cxr-action="move-exam" data-local-path="${folderPathValue}" data-local-file="${fileNameValue}" title="打开 Windows 文件夹选择器，选择目标文件夹（可在里面直接新建文件夹）">移动</button>
             <button type="button" class="cxr-link-btn" data-cxr-action="rename-exam" data-local-path="${folderPathValue}" data-local-file="${fileNameValue}">改名</button>
             <button type="button" class="cxr-link-btn cxr-link-danger" data-cxr-action="delete-exam" data-local-path="${folderPathValue}" data-local-file="${fileNameValue}">删除</button>
           </div>
@@ -19256,13 +19233,21 @@ Typr["U"] = {
           const fileName = target.dataset.localFile || '';
           const exam = findLocalExam(folderPath, fileName);
           if (!exam) return;
-          const dialogPromise = pickLocalFolder(exam);
-          if (!dialogPromise) {
-            toast('还没有其他文件夹，请先新建一个文件夹再移动', 'warning', 4200);
+          let picked = null;
+          try {
+            picked = await localFs.pickMoveTargetDirectory(localRootHandle, folderPath);
+          } catch (error) {
+            if (isLocalPermissionError(error)) markLocalPermissionLost();
+            if (view === 'library') render();
+            toast(localErrorMessage(error), 'warning', 5200);
             return;
           }
-          const targetPath = await dialogPromise;
-          if (targetPath === null || localFs.pathEquals(targetPath, folderPath)) return;
+          if (!picked) return;
+          const targetPath = Array.isArray(picked.path) ? picked.path : [];
+          if (localFs.pathEquals(targetPath, folderPath)) {
+            toast('已经在这个文件夹里了', 'info', 2400);
+            return;
+          }
           try {
             await localFs.moveExam(localRootHandle, folderPath, fileName, targetPath);
             await refreshLocalState({ renderAfter: true });
@@ -21888,6 +21873,75 @@ Typr["U"] = {
     return { handle, permission };
   }
 
+  async function sameEntry(left, right) {
+    if (!left || !right) return false;
+    if (left === right) return true;
+    if (typeof left.isSameEntry === 'function') {
+      try { return await left.isSameEntry(right); } catch (_) {}
+    }
+    return false;
+  }
+
+  async function relativePathFromRoot(root, target) {
+    if (!root || !target) return null;
+    if (typeof root.resolve === 'function') {
+      try {
+        const resolved = await root.resolve(target);
+        if (Array.isArray(resolved)) return arraySegments(resolved);
+      } catch (_) {}
+    }
+    if (await sameEntry(root, target)) return [];
+    const queue = [[root, []]];
+    while (queue.length) {
+      const [dir, path] = queue.shift();
+      try {
+        for await (const [name, entry] of dir.entries()) {
+          if (entry.kind !== 'directory') continue;
+          const nextPath = [...path, name];
+          if (await sameEntry(entry, target)) return nextPath;
+          queue.push([entry, nextPath]);
+        }
+      } catch (_) {}
+    }
+    return null;
+  }
+
+  async function pickMoveTargetDirectory(root, startPath) {
+    if (!root) throw new Error('还没有选择本地目录');
+    const picker = pickerInfo();
+    if (!picker) throw new Error('当前浏览器不支持选择本地文件夹，请使用 Chrome 或 Edge');
+    let startHandle = root;
+    try { startHandle = await getDirByPath(root, arraySegments(startPath)); } catch (_) { startHandle = root; }
+    const baseOptions = { mode: 'readwrite', id: 'cxr-review-move-target' };
+    let handle = null;
+    try {
+      handle = await picker.fn.call(picker.ctx, { ...baseOptions, startIn: startHandle });
+    } catch (error) {
+      if (error && error.name === 'AbortError') return null;
+      if (error && (error.name === 'TypeError' || /startIn|not of type/i.test(String(error.message || '')))) {
+        try {
+          handle = await picker.fn.call(picker.ctx, baseOptions);
+        } catch (retryError) {
+          if (retryError && retryError.name === 'AbortError') return null;
+          throw retryError;
+        }
+      } else {
+        throw error;
+      }
+    }
+    if (!handle) return null;
+    const relative = await relativePathFromRoot(root, handle);
+    if (relative === null) {
+      throw new Error(`请选择本地复习库根目录“${root.name || '本地文件夹'}”里面的文件夹`);
+    }
+    const path = arraySegments(relative);
+    const all = await listAllFolders(root);
+    if (!all.folders.some(folder => pathEquals(folder.path, path))) {
+      throw new Error('请选择复习库里显示的课程文件夹，不要选择隐藏目录或配套资源目录');
+    }
+    return { path, name: path.length ? path[path.length - 1] : (root.name || '本地文件夹') };
+  }
+
   async function pickRootDirectory() {
     const picker = pickerInfo();
     if (!picker) throw new Error('当前浏览器不支持选择本地文件夹，请使用 Chrome 或 Edge');
@@ -22630,6 +22684,8 @@ Typr["U"] = {
   global.CxrLocalFs = {
     isSupported,
     pickRootDirectory,
+    pickMoveTargetDirectory,
+    relativePathFromRoot,
     persistRootHandle,
     readRootHandle,
     clearRootHandle,
