@@ -2,7 +2,7 @@
 // @name         学习通题目导出-本地复习版
 // @namespace    local.chaoxing-review
 // @license      GPL-3.0
-// @version      1.19.0
+// @version      1.19.2
 // @run-at       document-start
 // @description  学习通考试与作业复习：保留本地复习库；按 Ctrl+S 把当前作业/考试保存为空白离线复习页（只含题目内容、默认未作答）；复习库可选择本地文件夹作为根目录，像文件管理器一样读取目录结构、新建/移动文件夹和 HTML，点条目直接打开复习。
 // @homepageURL  https://github.com/w-java123/chaoxing-review
@@ -16854,10 +16854,8 @@ Typr["U"] = {
     .cxr-dock-btn:hover:not(:disabled) { transform: translateY(-1px); box-shadow: 0 11px 28px rgba(31, 51, 91, .22); }
     .cxr-dock-btn:disabled { opacity: .66; }
     .cxr-dock-btn svg { width: 16px; height: 16px; flex: 0 0 auto; }
-    .cxr-dock-btn.cxr-dock-add { background: #2563eb; border-color: #2563eb; color: #fff; }
-    .cxr-dock-btn.cxr-dock-add:hover:not(:disabled) { background: #1d4ed8; }
-    .cxr-dock-btn.cxr-dock-offline { border-color: rgba(37, 99, 235, .38); color: #1d4ed8; font-weight: 600; }
-    .cxr-dock-btn.cxr-dock-offline:hover:not(:disabled) { background: #edf3ff; }
+    .cxr-dock-btn.cxr-dock-save { background: #2563eb; border-color: #2563eb; color: #fff; }
+    .cxr-dock-btn.cxr-dock-save:hover:not(:disabled) { background: #1d4ed8; }
     .cxr-dock-btn.cxr-dock-latest { border-color: rgba(47, 103, 246, .28); color: #2457d8; }
     .cxr-dock-btn.cxr-dock-latest:hover:not(:disabled) { background: #edf3ff; }
     :host(.cxr-standalone) .cxr-dock { display: none; }
@@ -17507,13 +17505,9 @@ Typr["U"] = {
           <svg viewBox="0 0 24 24" fill="currentColor"><circle cx="8" cy="6" r="1.7"/><circle cx="16" cy="6" r="1.7"/><circle cx="8" cy="12" r="1.7"/><circle cx="16" cy="12" r="1.7"/><circle cx="8" cy="18" r="1.7"/><circle cx="16" cy="18" r="1.7"/></svg>
           <span>拖动</span>
         </div>
-        <button type="button" class="cxr-dock-btn cxr-dock-offline" data-cxr-action="save-offline-exam" title="把当前页保存成空白离线复习页（按 Ctrl+S 也可以），自动存进复习库的文件夹">
+        <button type="button" class="cxr-dock-btn cxr-dock-save" data-cxr-action="save-offline-exam" title="把当前页保存成空白离线复习页（按 Ctrl+S 也可以），自动存进复习库的文件夹">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v11m-4-4 4 4 4-4M5 19h14"/></svg>
-          <span data-cxr-offline-label>保存复习页</span>
-        </button>
-        <button type="button" class="cxr-dock-btn cxr-dock-add" data-cxr-action="add-exam">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
-          <span data-cxr-add-label>加入复习库</span>
+          <span data-cxr-offline-label>加入复习库</span>
         </button>
         <button type="button" class="cxr-dock-btn cxr-dock-latest" data-cxr-action="open-latest-exam" title="还没有加入过考试" disabled>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7.5A2.5 2.5 0 0 1 5.5 5H10l2 2h6.5A2.5 2.5 0 0 1 21 9.5v8A2.5 2.5 0 0 1 18.5 20h-13A2.5 2.5 0 0 1 3 17.5z"/><path d="M9 13h6M12.5 10.5 15 13l-2.5 2.5"/></svg>
@@ -17531,10 +17525,8 @@ Typr["U"] = {
     (doc.documentElement || doc.body).appendChild(host);
 
     const dock = shadow.querySelector('.cxr-dock');
-    const dockOffline = shadow.querySelector('.cxr-dock-offline');
+    const dockOffline = shadow.querySelector('.cxr-dock-save');
     const dockOfflineLabel = shadow.querySelector('[data-cxr-offline-label]');
-    const dockAdd = shadow.querySelector('.cxr-dock-add');
-    const dockAddLabel = shadow.querySelector('[data-cxr-add-label]');
     const dockLatest = shadow.querySelector('.cxr-dock-latest');
     const stage = shadow.querySelector('.cxr-stage');
     const toastLayer = shadow.querySelector('.cxr-toasts');
@@ -17547,7 +17539,7 @@ Typr["U"] = {
     }
 
     function renderDock() {
-      if (!dock || !dockAdd || !dockAddLabel) return;
+      if (!dock) return;
       if (dockOffline) {
         dockOffline.disabled = offlineBusy;
         dockOffline.title = localMode && localRootName
@@ -17556,13 +17548,11 @@ Typr["U"] = {
             ? '先到复习库选择本地目录作为根目录，之后按 Ctrl+S 或点这里会把当前页保存成空白离线复习页并直接存进该本地文件夹'
             : '把当前页保存成空白离线复习页（按 Ctrl+S 也可以），自动存进复习库的文件夹');
       }
-      if (dockOfflineLabel) dockOfflineLabel.textContent = offlineBusy ? '正在保存…' : '保存复习页';
-      dockAdd.disabled = addBusy;
-      dockAddLabel.textContent = addBusy ? '正在保存…' : '加入复习库';
+      if (dockOfflineLabel) dockOfflineLabel.textContent = offlineBusy ? '正在保存…' : '加入复习库';
       if (dockLatest) {
         const latest = dockLatestExam();
-        dockLatest.disabled = addBusy || !latest;
-        dockLatest.title = addBusy ? '正在保存本次加入的考试…' : (latest ? `在新标签页打开：${latest.title}` : '还没有加入过考试');
+        dockLatest.disabled = offlineBusy || addBusy || !latest;
+        dockLatest.title = offlineBusy || addBusy ? '正在保存复习页…' : (latest ? `在新标签页打开：${latest.title}` : '还没有加入过考试');
       }
     }
 
@@ -17884,6 +17874,7 @@ Typr["U"] = {
       localFolder = null;
       const prefs = readLocalPrefs();
       localDefaultPath = Array.isArray(prefs.defaultPath) ? prefs.defaultPath.map(String).filter(Boolean) : [];
+      if (opts.skipFolderScan) return;
       const info = await localFs.listAllFolders(handle);
       localAllFolders = Array.isArray(info.folders) ? info.folders : [];
       localTotals = info.totals || { folders: Math.max(0, localAllFolders.length - 1), html: 0 };
@@ -18226,8 +18217,8 @@ Typr["U"] = {
           <span class="cxr-empty-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M3 7.5A2.5 2.5 0 0 1 5.5 5H10l2 2h6.5A2.5 2.5 0 0 1 21 9.5v8A2.5 2.5 0 0 1 18.5 20h-13A2.5 2.5 0 0 1 3 17.5z"/></svg></span>
           <h3>${localCurrentPath.length ? '这个文件夹还是空的' : '这个本地文件夹还是空的'}</h3>
           <p>${localCurrentPath.length
-            ? '可以在考试页面按 Ctrl+S（或点“保存复习页”），新复习页会保存到“新考试默认加入”的文件夹；也可以把其他文件夹里的 HTML 移动到这里。'
-            : `这是本地文件夹“${escapeHtml(localRootName)}”。在考试页面按 Ctrl+S（或点“保存复习页”）后，离线复习页会直接保存成这里的 HTML 文件；也可以新建子文件夹整理。`}</p>
+            ? '可以在考试页面按 Ctrl+S（或点“加入复习库”），新复习页会保存到“新考试默认加入”的文件夹；也可以把其他文件夹里的 HTML 移动到这里。'
+            : `这是本地文件夹“${escapeHtml(localRootName)}”。在考试页面按 Ctrl+S（或点“加入复习库”）后，离线复习页会直接保存成这里的 HTML 文件；也可以新建子文件夹整理。`}</p>
           <button type="button" class="cxr-btn cxr-btn-primary" data-cxr-action="new-folder">＋ 在当前文件夹新建子文件夹</button>
         </div>`;
       return renderLibraryShell({
@@ -18278,7 +18269,7 @@ Typr["U"] = {
           <div class="cxr-empty">
             <span class="cxr-empty-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M3 7.5A2.5 2.5 0 0 1 5.5 5H10l2 2h6.5A2.5 2.5 0 0 1 21 9.5v8A2.5 2.5 0 0 1 18.5 20h-13A2.5 2.5 0 0 1 3 17.5z"/></svg></span>
             <h3>先选择一个本地文件夹作为根目录</h3>
-            <p>复习库不再使用浏览器里的旧位置。请点击「选择本地目录」，选择一个本地文件夹（例如“大三（上）期末复习题”）作为根目录；之后在考试/作业页面按 Ctrl+S（或点“保存复习页”），离线 HTML 会直接保存到这个本地根目录（或“新考试默认加入”选中的子文件夹）里，列表也直接读取这里的目录结构和 HTML。</p>
+            <p>复习库不再使用浏览器里的旧位置。请点击「选择本地目录」，选择一个本地文件夹（例如“大三（上）期末复习题”）作为根目录；之后在考试/作业页面按 Ctrl+S（或点“加入复习库”），离线 HTML 会直接保存到这个本地根目录（或“新考试默认加入”选中的子文件夹）里，列表也直接读取这里的目录结构和 HTML。</p>
             ${unsupportedTip}
             <button type="button" class="cxr-btn cxr-btn-primary" data-cxr-action="pick-local-dir">选择本地目录</button>
           </div>`
@@ -18314,8 +18305,8 @@ Typr["U"] = {
           <span class="cxr-empty-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M3 7.5A2.5 2.5 0 0 1 5.5 5H10l2 2h6.5A2.5 2.5 0 0 1 21 9.5v8A2.5 2.5 0 0 1 18.5 20h-13A2.5 2.5 0 0 1 3 17.5z"/></svg></span>
           <h3>${currentFolderId === ROOT_ID ? '总文件夹还是空的' : '这个文件夹还是空的'}</h3>
           <p>${currentFolderId === ROOT_ID
-            ? `先新建 Linux操作系统 等文件夹来整理考试；在考试页面按 Ctrl+S（或点“保存复习页”）后，新复习页默认会放进“${escapeHtml(defaultLabel)}”文件夹。`
-            : '可以在考试页面按 Ctrl+S（或点“保存复习页”）保存离线复习页，新复习页会进入默认文件夹；也可以回到复习库，把已有考试移动到这里。'}</p>
+            ? `先新建 Linux操作系统 等文件夹来整理考试；在考试页面按 Ctrl+S（或点“加入复习库”）后，新复习页默认会放进“${escapeHtml(defaultLabel)}”文件夹。`
+            : '可以在考试页面按 Ctrl+S（或点“加入复习库”）保存离线复习页，新复习页会进入默认文件夹；也可以回到复习库，把已有考试移动到这里。'}</p>
           <button type="button" class="cxr-btn cxr-btn-primary" data-cxr-action="new-folder">＋ 在当前文件夹新建子文件夹</button>
         </div>`;
       return renderLibraryShell({
@@ -18734,7 +18725,7 @@ Typr["U"] = {
         return { ok: false, reason: 'permission' };
       }
       try {
-        await activateLocalRoot(handle, { loadFolder: view === 'library' });
+        await activateLocalRoot(handle, { loadFolder: view === 'library', skipFolderScan: view !== 'library' });
       } catch (error) {
         if (isLocalPermissionError(error)) {
           localRootHandle = handle;
@@ -21432,6 +21423,23 @@ Typr["U"] = {
 
   const cssTextCache = new Map();
   const assetDataUrlCache = new Map();
+  const pendingFetches = [];
+  let activeFetches = 0;
+
+  async function fetchResource(load) {
+    if (activeFetches >= 6) {
+      await new Promise(resolve => pendingFetches.push(resolve));
+    } else {
+      activeFetches += 1;
+    }
+    try {
+      return await load();
+    } finally {
+      const next = pendingFetches.shift();
+      if (next) next();
+      else activeFetches -= 1;
+    }
+  }
 
   function headerMime(headers) {
     const match = String(headers || '').match(/content-type\s*:\s*([^\r\n]+)/i);
@@ -21573,7 +21581,7 @@ Typr["U"] = {
 
   function cachedFetchText(url, options) {
     if (cssTextCache.has(url)) return cssTextCache.get(url);
-    const pending = fetchTextRaw(url, options).catch(() => '');
+    const pending = fetchResource(() => fetchTextRaw(url, options)).catch(() => '');
     cssTextCache.set(url, pending);
     pending.then(value => { if (!value) cssTextCache.delete(url); });
     return pending;
@@ -21582,7 +21590,7 @@ Typr["U"] = {
   function cachedFetchDataUrl(url, options) {
     if (/^data:/i.test(url)) return Promise.resolve(url);
     if (assetDataUrlCache.has(url)) return assetDataUrlCache.get(url);
-    const pending = fetchDataUrlRaw(url, options).catch(() => '');
+    const pending = fetchResource(() => fetchDataUrlRaw(url, options)).catch(() => '');
     assetDataUrlCache.set(url, pending);
     pending.then(value => { if (!value) assetDataUrlCache.delete(url); });
     return pending;
@@ -21605,11 +21613,11 @@ Typr["U"] = {
     }
     if (!unique.size) return textValue;
     const dataByUrl = new Map();
-    for (const abs of unique) {
+    await Promise.all(Array.from(unique, async abs => {
       const dataUrl = await cachedFetchDataUrl(abs, options);
       if (dataUrl) dataByUrl.set(abs, dataUrl);
       else if (stats) stats.failedAssets += 1;
-    }
+    }));
     return textValue.replace(regex, (whole, quote, raw) => {
       const trimmed = String(raw || '').trim();
       if (!trimmed || /^(?:data:|#|about:|javascript:|mailto:|tel:)/i.test(trimmed)) return whole;
@@ -21625,31 +21633,30 @@ Typr["U"] = {
 
   async function inlineSrcsetValue(value, baseUrl, stats, options) {
     const entries = String(value || '').split(',').map(item => item.trim()).filter(Boolean);
-    const output = [];
-    for (const entry of entries) {
+    const output = await Promise.all(entries.map(async entry => {
       const parts = entry.split(/\s+/);
       const raw = parts.shift() || '';
-      if (!raw) continue;
+      if (!raw) return '';
       let abs = raw;
       try { abs = new URL(raw, baseUrl).href; } catch (_) {}
       const dataUrl = /^data:/i.test(abs) ? abs : await cachedFetchDataUrl(abs, options);
       if (!dataUrl && stats) stats.failedAssets += 1;
-      output.push([dataUrl || abs, ...parts].join(' ').trim());
-    }
-    return output.join(', ');
+      return [dataUrl || abs, ...parts].join(' ').trim();
+    }));
+    return output.filter(Boolean).join(', ');
   }
 
   async function inlineDocumentAssets(doc, baseUrl, stats, options) {
     const links = Array.from(doc.querySelectorAll('link[rel~="stylesheet" i]'));
-    for (const link of links) {
+    const linkTasks = links.map(async link => {
       const rawHref = link.getAttribute('href') || '';
       let href = rawHref;
       try { href = new URL(rawHref, baseUrl).href; } catch (_) {}
-      if (!/^(?:https?:|file:)/i.test(href)) continue;
+      if (!/^(?:https?:|file:)/i.test(href)) return;
       const css = await cachedFetchText(href, options);
       if (!css) {
         if (stats) stats.failedAssets += 1;
-        continue;
+        return;
       }
       const inlinedCss = await inlineCssAssets(css, href, stats, options);
       const style = doc.createElement('style');
@@ -21657,21 +21664,20 @@ Typr["U"] = {
       style.textContent = inlinedCss;
       link.replaceWith(style);
       if (stats) stats.inlinedStyles += 1;
-    }
+    });
     const styles = Array.from(doc.querySelectorAll('style'));
-    for (const style of styles) {
-      if (style.hasAttribute('data-cxr-inlined')) continue;
-      if (!/url\(/i.test(style.textContent || '')) continue;
+    const styleTasks = styles.map(async style => {
+      if (style.hasAttribute('data-cxr-inlined') || !/url\(/i.test(style.textContent || '')) return;
       style.textContent = await inlineCssAssets(style.textContent, baseUrl, stats, options);
-    }
+    });
     const styled = Array.from(doc.querySelectorAll('[style*="url(" i]'));
-    for (const node of styled) {
+    const styledTasks = styled.map(async node => {
       const current = node.getAttribute('style') || '';
       const next = await inlineCssAssets(current, baseUrl, stats, options);
       if (next !== current) node.setAttribute('style', next);
-    }
+    });
     const media = Array.from(doc.querySelectorAll('img, video[poster], source[src], audio[src]'));
-    for (const node of media) {
+    const mediaTasks = media.map(async node => {
       if (node.tagName === 'IMG') {
         const lazy = node.getAttribute('data-src') || node.getAttribute('data-original') || node.getAttribute('data-url') || '';
         const current = node.getAttribute('src') || '';
@@ -21697,7 +21703,7 @@ Typr["U"] = {
       } else {
         const attr = node.tagName === 'VIDEO' ? 'poster' : 'src';
         const value = node.getAttribute(attr) || '';
-        if (!value) continue;
+        if (!value) return;
         let abs = value;
         try { abs = new URL(value, baseUrl).href; } catch (_) {}
         const dataUrl = /^data:/i.test(abs) ? abs : await cachedFetchDataUrl(abs, options);
@@ -21707,7 +21713,8 @@ Typr["U"] = {
           if (/^(?:https?:|file:|blob:)/i.test(abs)) node.setAttribute(attr, abs);
         }
       }
-    }
+    });
+    await Promise.all([...linkTasks, ...styleTasks, ...styledTasks, ...mediaTasks]);
   }
 
   function byteLengthOf(value) {
@@ -22409,33 +22416,38 @@ Typr["U"] = {
 
   async function findHtmlByExamInfo(root, info) {
     const rootName = root.name || '';
-    let found = null;
+    async function matchFile([name, entry]) {
+      try {
+        const meta = await readMetaFromFile(await entry.getFile());
+        if (metaMatchesExam(meta, info)) return name;
+      } catch (_) {}
+      return '';
+    }
+
     async function walk(dir, path) {
-      if (found) return;
       const childDirs = [];
+      const files = [];
       for await (const [name, entry] of dir.entries()) {
-        if (found) return;
         if (entry.kind === 'directory') {
           if (!isHiddenFolderName(name)) childDirs.push(entry);
-          continue;
-        }
-        if (!isHtmlFile(name)) continue;
-        try {
-          const file = await entry.getFile();
-          const meta = await readMetaFromFile(file);
-          if (metaMatchesExam(meta, info)) {
-            found = { folderPath: path.slice(), folderLabel: [rootName, ...path].join(' / '), fileName: name };
-            return;
+        } else if (isHtmlFile(name)) {
+          files.push(matchFile([name, entry]));
+          if (files.length === 8) {
+            const fileName = (await Promise.all(files)).find(Boolean);
+            if (fileName) return { folderPath: path, folderLabel: [rootName, ...path].join(' / '), fileName };
+            files.length = 0;
           }
-        } catch (_) {}
+        }
       }
+      const fileName = (await Promise.all(files)).find(Boolean);
+      if (fileName) return { folderPath: path, folderLabel: [rootName, ...path].join(' / '), fileName };
       for (const child of childDirs) {
-        await walk(child, [...path, child.name]);
-        if (found) return;
+        const found = await walk(child, [...path, child.name]);
+        if (found) return found;
       }
+      return null;
     }
-    await walk(root, []);
-    return found;
+    return walk(root, []);
   }
 
   function looksLikeRelativeHtml(html) {
