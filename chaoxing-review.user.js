@@ -2,7 +2,7 @@
 // @name         学习通题目导出-本地复习版
 // @namespace    local.chaoxing-review
 // @license      GPL-3.0
-// @version      1.19.4
+// @version      1.19.5
 // @run-at       document-start
 // @description  学习通考试与作业复习：保留本地复习库；按 Ctrl+S 把当前作业/考试保存为空白离线复习页（只含题目内容、默认未作答）；复习库可选择本地文件夹作为根目录，像文件管理器一样读取目录结构、新建/移动文件夹和 HTML，点条目直接打开复习。
 // @homepageURL  https://github.com/w-java123/chaoxing-review
@@ -20568,7 +20568,10 @@ Typr["U"] = {
     '.answer-sheet',
     '[class*="answer"][class*="card"]'
   ].join(', ');
-  const ANSWER_SELECTOR = '.mark_answer, .newAnswerBx .correctAnswerBx, .correctAnswerBx, .rightAnswerContent, .mark_key .colorGreen, .mark_fill.colorGreen';
+  const OFFICIAL_ANSWER_SELECTOR = '.correctAnswerBx, .rightAnswerContent, .mark_key .colorGreen, .mark_fill.colorGreen';
+  const ANSWER_CONTAINER_SELECTOR = '.mark_answer, .newAnswerBx, .cxr-offline-answer';
+  const OFFICIAL_ANSWER_LABEL = /^(?:正确|参考|标准)\s*答案(?![\s\u200b]*[?？]|解析)\s*[:：]?\s*/;
+  const STUDENT_ANSWER_LABEL = /(?:我的|你的|学生|考生|作答者)\s*答案|我的\s*作答/;
   const STUDENT_ANSWER_SELECTOR = [
     '.stuAnswerContent',
     '.myanswer',
@@ -21026,8 +21029,25 @@ Typr["U"] = {
   }
 
   function collectAnswerBlocks(question) {
-    const candidates = Array.from(question.querySelectorAll(ANSWER_SELECTOR));
-    return candidates.filter(node => !candidates.some(other => other !== node && other.contains(node)));
+    const containers = Array.from(question.querySelectorAll(ANSWER_CONTAINER_SELECTOR));
+    const marked = Array.from(question.querySelectorAll(OFFICIAL_ANSWER_SELECTOR));
+    const candidates = new Set([...marked, ...containers]);
+    for (const container of containers) {
+      container.querySelectorAll('*').forEach(node => candidates.add(node));
+    }
+    const official = [...candidates].filter(node => {
+      const text = String(node.textContent || '').replace(/[\u200b-\u200d\ufeff]/g, '').trim();
+      if (STUDENT_ANSWER_LABEL.test(text)) return false;
+      const labeled = OFFICIAL_ANSWER_LABEL.test(text);
+      if (!labeled && !node.matches(OFFICIAL_ANSWER_SELECTOR)) return false;
+      return !!text.replace(OFFICIAL_ANSWER_LABEL, '').trim() || !!node.querySelector('img, video, audio');
+    });
+    const blocks = official.filter(node => !official.some(other => other !== node && other.contains(node)));
+    blocks.forEach(node => node.remove());
+    for (const node of [...containers, ...marked]) {
+      if (question.contains(node)) node.remove();
+    }
+    return blocks;
   }
 
   function prepareQuestionAnswers(doc, questionNodes) {
@@ -21039,13 +21059,8 @@ Typr["U"] = {
       const panel = doc.createElement('div');
       panel.className = 'cxr-offline-answer';
       for (const block of blocks) {
-        const content = String(block.textContent || '').trim().replace(/^(?:正确|参考)答案\s*[:：]?\s*$/, '');
-        if (content || block.querySelector('img, video, audio')) {
-          block.classList.remove('cxr-offline-answer');
-          panel.append(block);
-        } else {
-          block.remove();
-        }
+        block.classList.remove('cxr-offline-answer');
+        panel.append(block);
       }
       if (!panel.firstChild) panel.textContent = '此复习页未保存本题的官方答案。';
 
@@ -21076,6 +21091,10 @@ Typr["U"] = {
 
   function offlineRuntime() {
     'use strict';
+    var ROW_SELECTOR = '.answerBg, .hoverDiv, .before-after > li';
+    var FIELD_SELECTOR = 'input, textarea, select, .cxr-offline-editor';
+    var progressKey = '';
+    var progressStatus;
     var NOISE = '#cxr-review-root, .xxt-own-ui, #xxt-panel, [id^="xxt-"], plasmo-csui, doubao-ai-csui, doubao-ai-vocabruary-popup-card, #dx-sibebar-container, #edui_fixedlayer';
     function removeNoise() {
       try {
@@ -21128,60 +21147,111 @@ Typr["U"] = {
       var index = questions().indexOf(question);
       return index >= 0 ? items[index] || null : null;
     }
+    function controls(question, selector) {
+      return Array.from(question.querySelectorAll(selector)).filter(function (node) {
+        return !node.closest('.cxr-offline-answer');
+      });
+    }
+    function fieldValue(field) {
+      if (field.classList.contains('cxr-offline-editor')) return field.innerText;
+      if (field.type === 'checkbox' || field.type === 'radio') return field.checked;
+      if (field.type === 'select-multiple') return Array.from(field.selectedOptions, function (option) { return option.value; });
+      return field.value;
+    }
+    function setFieldValue(field, value) {
+      if (field.classList.contains('cxr-offline-editor')) field.textContent = typeof value === 'string' ? value : '';
+      else if (field.type === 'checkbox' || field.type === 'radio') field.checked = value === true;
+      else if (field.type === 'select-multiple') {
+        Array.from(field.options).forEach(function (option) { option.selected = Array.isArray(value) && value.includes(option.value); });
+      } else field.value = typeof value === 'string' ? value : '';
+    }
     function hasAnswer(question) {
       if (question.querySelector('.cxr-offline-picked')) return true;
-      var editors = question.querySelectorAll('.cxr-offline-editor');
-      for (var i = 0; i < editors.length; i += 1) {
-        if (String(editors[i].textContent || '').trim()) return true;
-      }
-      var fields = question.querySelectorAll('textarea, input[type="text"], input:not([type])');
-      for (var j = 0; j < fields.length; j += 1) {
-        if (String(fields[j].value || '').trim()) return true;
-      }
-      var selects = question.querySelectorAll('select');
-      for (var k = 0; k < selects.length; k += 1) {
-        if (selects[k].value) return true;
-      }
-      return false;
+      return controls(question, FIELD_SELECTOR).some(function (field) {
+        var value = fieldValue(field);
+        return typeof value === 'string' ? !!value.trim() : Array.isArray(value) ? value.length > 0 : value === true;
+      });
     }
     function setCurrent(item) {
       sidebarItems().forEach(function (node) { node.classList.remove('current'); });
       if (item) item.classList.add('current');
     }
-    function syncQuestion(question) {
+    function syncQuestion(question, updateCurrent) {
       var item = itemForQuestion(question);
       if (!item) return;
       item.classList.toggle('active', hasAnswer(question));
-      setCurrent(item);
+      if (updateCurrent !== false) setCurrent(item);
+    }
+    function setRowPicked(row, picked) {
+      row.classList.toggle('cxr-offline-picked', picked);
+      row.classList.toggle('cxr-offline-picked-block', picked && !row.querySelector('.num_option, .num_option_dx'));
+      if (picked) row.setAttribute('aria-checked', 'true');
+      else row.removeAttribute('aria-checked');
     }
     function markRow(row) {
       var question = row.closest('.cxr-offline-question');
-      if (!question) return;
+      if (!question) return null;
       var multiple = !!question.querySelector('.num_option_dx, input[type="checkbox"]')
         || /多选/.test((question.getAttribute('typename') || '') + ' ' + ((question.querySelector('.colorShallow') || {}).textContent || ''));
-      if (!multiple) {
-        var wasPicked = row.classList.contains('cxr-offline-picked');
-        question.querySelectorAll('.cxr-offline-picked, .cxr-offline-picked-block').forEach(function (node) {
-          node.classList.remove('cxr-offline-picked');
-          node.classList.remove('cxr-offline-picked-block');
-          node.removeAttribute('aria-checked');
-        });
-        if (!wasPicked) {
-          row.classList.add('cxr-offline-picked');
-          if (!row.querySelector('.num_option, .num_option_dx')) row.classList.add('cxr-offline-picked-block');
-          row.setAttribute('aria-checked', 'true');
-        }
-      } else {
-        var on = row.classList.toggle('cxr-offline-picked');
-        if (on) {
-          if (!row.querySelector('.num_option, .num_option_dx')) row.classList.add('cxr-offline-picked-block');
-          row.setAttribute('aria-checked', 'true');
-        } else {
-          row.classList.remove('cxr-offline-picked-block');
-          row.removeAttribute('aria-checked');
-        }
-      }
+      var picked = !row.classList.contains('cxr-offline-picked');
+      if (!multiple) controls(question, ROW_SELECTOR).forEach(function (option) { setRowPicked(option, false); });
+      setRowPicked(row, picked);
+      return question;
+    }
+    function makeProgressKey() {
+      var source = '';
+      try {
+        var meta = JSON.parse(document.querySelector('meta[name="cxr-review-meta"]').content);
+        source = meta.sourceKey || meta.sourceUrl || '';
+      } catch (_) {}
+      var signature = JSON.stringify(questions().map(function (question) {
+        var clean = question.cloneNode(true);
+        clean.querySelectorAll('.cxr-offline-answer, .cxr-offline-answer-btn, .cxr-offline-editor').forEach(function (node) { node.remove(); });
+        return [question.getAttribute('data') || question.id, clean.textContent.replace(/\s+/g, ' ').trim(), controls(question, FIELD_SELECTOR).length];
+      }));
+      var hash = 2166136261;
+      for (var i = 0; i < signature.length; i += 1) hash = Math.imul(hash ^ signature.charCodeAt(i), 16777619);
+      return 'cxr_offline_progress_v1:' + (source || document.title) + ':' + (hash >>> 0).toString(36);
+    }
+    function readProgress() {
+      var raw = localStorage.getItem(progressKey);
+      if (!raw) return [];
+      try {
+        var saved = JSON.parse(raw);
+        return Array.isArray(saved) ? saved : [];
+      } catch (_) { return []; }
+    }
+    function saveProgress(question) {
       syncQuestion(question);
+      try {
+        var rows = controls(question, ROW_SELECTOR);
+        var state = readProgress();
+        state[questions().indexOf(question)] = {
+          rows: rows.map(function (row) { return row.classList.contains('cxr-offline-picked'); }),
+          fields: controls(question, FIELD_SELECTOR).map(fieldValue)
+        };
+        localStorage.setItem(progressKey, JSON.stringify(state));
+        progressStatus.textContent = '';
+      } catch (_) { progressStatus.textContent = '当前浏览器无法保存作答'; }
+    }
+    function applyProgress(state) {
+      questions().forEach(function (question, index) {
+        var saved = state[index] || {};
+        controls(question, ROW_SELECTOR).forEach(function (row, i) { setRowPicked(row, Array.isArray(saved.rows) && saved.rows[i] === true); });
+        controls(question, FIELD_SELECTOR).forEach(function (field, i) { setFieldValue(field, Array.isArray(saved.fields) ? saved.fields[i] : undefined); });
+        syncQuestion(question, false);
+      });
+    }
+    function restoreProgress() {
+      try { applyProgress(readProgress()); }
+      catch (_) { progressStatus.textContent = '当前浏览器无法读取作答'; }
+    }
+    function clearProgress() {
+      applyProgress([]);
+      try {
+        localStorage.removeItem(progressKey);
+        progressStatus.textContent = '已清除全部作答';
+      } catch (_) { progressStatus.textContent = '本页已清除，浏览器里的作答记录未能删除'; }
     }
     function updateToggle(button) {
       var collapsed = document.body.classList.contains('cxr-offline-sidebar-collapsed');
@@ -21203,6 +21273,12 @@ Typr["U"] = {
     }
     function init() {
       removeNoise();
+      progressStatus = document.querySelector('.cxr-offline-progress-status');
+      progressKey = makeProgressKey();
+      restoreProgress();
+      window.addEventListener('storage', function (event) {
+        if (event.key === progressKey || event.key === null) restoreProgress();
+      });
       var toggle = toggleElement();
       if (toggle) updateToggle(toggle);
       placeToggle();
@@ -21219,6 +21295,10 @@ Typr["U"] = {
       document.addEventListener('click', function (event) {
         var target = event.target;
         if (!target || !target.closest) return;
+        if (target.closest('[data-cxr-offline-clear-progress]')) {
+          clearProgress();
+          return;
+        }
         var answerButton = target.closest('[data-cxr-offline-answer-toggle]');
         if (answerButton) {
           var owner = answerButton.closest('.cxr-offline-question');
@@ -21246,21 +21326,21 @@ Typr["U"] = {
           }
           return;
         }
-        var row = target.closest('.answerBg, .hoverDiv, .before-after > li');
-        if (row && row.closest('.cxr-offline-question')) markRow(row);
+        var row = target.closest(ROW_SELECTOR);
+        if (row && !row.closest('.cxr-offline-answer')) {
+          var question = markRow(row);
+          if (question) saveProgress(question);
+        }
       });
-      document.addEventListener('input', function (event) {
+      function saveEditedField(event) {
         var target = event.target;
         if (!target || !target.closest) return;
-        var owner = target.closest('.cxr-offline-question');
-        if (owner) syncQuestion(owner);
-      });
-      document.addEventListener('change', function (event) {
-        var target = event.target;
-        if (!target || !target.closest) return;
-        var owner = target.closest('.cxr-offline-question');
-        if (owner) syncQuestion(owner);
-      });
+        var field = target.closest(FIELD_SELECTOR);
+        var owner = field && field.closest('.cxr-offline-question');
+        if (owner && !field.closest('.cxr-offline-answer')) saveProgress(owner);
+      }
+      document.addEventListener('input', saveEditedField);
+      document.addEventListener('change', saveEditedField);
       var ticking = false;
       window.addEventListener('scroll', function () {
         if (ticking) return;
@@ -21341,12 +21421,28 @@ Typr["U"] = {
       doc.body.appendChild(toggle);
     }
 
-    installOfflineRuntime(doc);
   }
 
   function installOfflineRuntime(doc) {
+    const title = findTitleNode(doc);
+    const button = doc.createElement('button');
+    button.className = 'cxr-offline-answer-btn';
+    button.setAttribute('data-cxr-offline-clear-progress', '1');
+    button.type = 'button';
+    button.textContent = '清除全部作答';
+    button.style.margin = '0 0 0 12px';
+    button.style.verticalAlign = 'middle';
+    const status = doc.createElement('span');
+    status.className = 'cxr-offline-progress-status';
+    status.setAttribute('role', 'status');
+    status.style.cssText = 'margin-inline-start:8px;font:13px/1.4 system-ui,sans-serif;color:#4a5a72';
+    const link = doc.querySelector('.cxr-offline-original');
+    if (link) link.after(button, status);
+    else if (title) title.append(button, status);
+    else doc.querySelector('.cxr-offline-question')?.before(button, status);
+
     const runtime = doc.createElement('script');
-    runtime.setAttribute('data-cxr-offline-runtime', '2');
+    runtime.setAttribute('data-cxr-offline-runtime', '4');
     runtime.textContent = `(${offlineRuntime.toString()})();`;
     doc.body.appendChild(runtime);
   }
@@ -21366,7 +21462,7 @@ Typr["U"] = {
 
   function addOriginalLink(doc) {
     const meta = doc.querySelector('meta[name="cxr-review-meta"]');
-    if (!meta || doc.querySelector('.cxr-offline-original')) return false;
+    if (!meta) return false;
     let url;
     try {
       url = new URL(JSON.parse(meta.content).sourceUrl);
@@ -21374,6 +21470,16 @@ Typr["U"] = {
       return false;
     }
     if (url.protocol !== 'https:' && url.protocol !== 'http:') return false;
+
+    const isWork = /\/work\//i.test(url.pathname) || /[?&](?:workId|workRelationId)=/i.test(url.search);
+    const isExam = /\/(?:exam|test)\//i.test(url.pathname) || /[?&](?:examId|testPaperId|examRelationId|testUserRelationId)=/i.test(url.search);
+    const label = isWork ? '返回原作业 ↗' : isExam ? '返回原考试 ↗' : '返回原页面 ↗';
+    const existing = doc.querySelector('.cxr-offline-original');
+    if (existing) {
+      if (existing.textContent === label) return false;
+      existing.textContent = label;
+      return true;
+    }
 
     const title = findTitleNode(doc);
     const firstQuestion = doc.querySelector('.cxr-offline-question');
@@ -21384,7 +21490,7 @@ Typr["U"] = {
     link.target = '_blank';
     link.rel = 'noopener noreferrer';
     link.title = '在新标签页打开原学习通页面';
-    link.textContent = '返回原考试/作业 ↗';
+    link.textContent = label;
     if (title) title.append(link);
     else firstQuestion.before(link);
 
@@ -21400,10 +21506,10 @@ Typr["U"] = {
 
   function prepareOfflineHtmlForOpening(html) {
     if (!html.includes('cxr-review-meta')) return html;
-    if (html.includes('data-cxr-offline-runtime="2"') && html.includes('class="cxr-offline-original"')) return html;
+    if (html.includes('data-cxr-offline-runtime="4"') && html.includes('class="cxr-offline-original"')) return html;
     const doc = new DOMParser().parseFromString(html, 'text/html');
     const addedLink = addOriginalLink(doc);
-    const previousRuntime = doc.querySelector('script[data-cxr-offline-runtime="1"]');
+    const previousRuntime = doc.querySelector('script[data-cxr-offline-runtime="1"], script[data-cxr-offline-runtime="2"], script[data-cxr-offline-runtime="3"]');
     if (previousRuntime) {
       prepareQuestionAnswers(doc, Array.from(doc.querySelectorAll('.cxr-offline-question')));
       previousRuntime.remove();
@@ -21475,6 +21581,7 @@ Typr["U"] = {
     };
     attachReviewMeta(clone, reviewMeta);
     addOriginalLink(clone);
+    installOfflineRuntime(clone);
 
     // 保持原页面里正文距离视口顶部的留白（去掉顶部栏后仍与原页对齐）
     if (cloneRoot.parentElement === clone.body && originalTop > 0) {
