@@ -2,7 +2,7 @@
 // @name         学习通题目导出-本地复习版
 // @namespace    local.chaoxing-review
 // @license      GPL-3.0
-// @version      1.20.2
+// @version      1.20.3
 // @run-at       document-start
 // @description  学习通考试与作业复习：保留本地复习库；按 Ctrl+S 把当前作业/考试保存为空白离线复习页（只含题目内容、默认未作答）；复习库可选择本地文件夹作为根目录，像文件管理器一样读取目录结构、新建/移动文件夹和 HTML，点条目直接打开复习。
 // @homepageURL  https://github.com/w-java123/chaoxing-review
@@ -21498,7 +21498,16 @@ Typr["U"] = {
     const link = doc.querySelector('.cxr-offline-original');
     const actions = doc.createElement('div');
     actions.style.cssText = 'display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:8px';
-    if (link) {
+    const sidebar = doc.querySelector('.cxr-offline-sidebar');
+    if (sidebar) {
+      actions.style.justifyContent = 'flex-start';
+      actions.style.marginBlockEnd = '12px';
+      if (link) {
+        link.style.marginInlineStart = '0';
+        actions.append(link);
+      }
+      sidebar.prepend(actions);
+    } else if (link) {
       link.before(actions);
       actions.append(link);
     } else if (title) title.after(actions);
@@ -21506,7 +21515,7 @@ Typr["U"] = {
     actions.append(button, status);
 
     const runtime = doc.createElement('script');
-    runtime.setAttribute('data-cxr-offline-runtime', '6');
+    runtime.setAttribute('data-cxr-offline-runtime', '7');
     runtime.textContent = `(${offlineRuntime.toString()})();`;
     doc.body.appendChild(runtime);
   }
@@ -21570,14 +21579,15 @@ Typr["U"] = {
 
   function prepareOfflineHtmlForOpening(html, enableAi) {
     if (!html.includes('cxr-review-meta')) return { html, aiEnabled: false };
-    const current = html.includes('data-cxr-offline-runtime="6"');
+    const current = html.includes('data-cxr-offline-runtime="7"');
     const needsAi = enableAi && html.includes('data-cxr-ai-answer=');
     if (current && !needsAi && html.includes('class="cxr-offline-original"')) return { html, aiEnabled: false };
     const doc = new DOMParser().parseFromString(html, 'text/html');
     const addedLink = addOriginalLink(doc);
-    const previousRuntime = doc.querySelector('script[data-cxr-offline-runtime="1"], script[data-cxr-offline-runtime="2"], script[data-cxr-offline-runtime="3"], script[data-cxr-offline-runtime="4"], script[data-cxr-offline-runtime="5"]');
+    const previousRuntime = doc.querySelector('script[data-cxr-offline-runtime="1"], script[data-cxr-offline-runtime="2"], script[data-cxr-offline-runtime="3"], script[data-cxr-offline-runtime="4"], script[data-cxr-offline-runtime="5"], script[data-cxr-offline-runtime="6"]');
     if (previousRuntime) {
-      if (previousRuntime.getAttribute('data-cxr-offline-runtime') === '5') {
+      const previousVersion = previousRuntime.getAttribute('data-cxr-offline-runtime');
+      if (previousVersion === '5') {
         for (const panel of doc.querySelectorAll('.cxr-offline-question > .cxr-offline-answer')) {
           if (panel.hasAttribute('data-cxr-ai-answer')) {
             panel.removeAttribute('data-cxr-ai-answer');
@@ -21585,15 +21595,21 @@ Typr["U"] = {
           }
           appendAiAnswer(doc, panel);
         }
-      } else {
+      } else if (previousVersion !== '6') {
         prepareQuestionAnswers(doc, Array.from(doc.querySelectorAll('.cxr-offline-question')));
       }
-      doc.querySelector('[data-cxr-offline-clear-progress]')?.remove();
+      const oldButton = doc.querySelector('[data-cxr-offline-clear-progress]');
+      const oldActions = previousVersion === '6' ? oldButton?.parentElement : null;
+      oldButton?.remove();
+      if (oldActions && oldActions.style.display === 'flex') {
+        oldActions.before(...oldActions.children);
+        oldActions.remove();
+      }
       doc.querySelector('.cxr-offline-progress-status')?.remove();
       previousRuntime.remove();
       installOfflineRuntime(doc);
     }
-    const runtime = doc.querySelector('script[data-cxr-offline-runtime="6"]');
+    const runtime = doc.querySelector('script[data-cxr-offline-runtime="7"]');
     if (enableAi && runtime?.textContent === `(${offlineRuntime.toString()})();` && doc.querySelector('[data-cxr-ai-answer]')) {
       const nonce = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
       const policy = doc.createElement('meta');
