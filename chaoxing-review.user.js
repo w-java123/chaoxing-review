@@ -2,7 +2,7 @@
 // @name         学习通题目导出-本地复习版
 // @namespace    local.chaoxing-review
 // @license      GPL-3.0
-// @version      1.19.2
+// @version      1.19.3
 // @run-at       document-start
 // @description  学习通考试与作业复习：保留本地复习库；按 Ctrl+S 把当前作业/考试保存为空白离线复习页（只含题目内容、默认未作答）；复习库可选择本地文件夹作为根目录，像文件管理器一样读取目录结构、新建/移动文件夹和 HTML，点条目直接打开复习。
 // @homepageURL  https://github.com/w-java123/chaoxing-review
@@ -18914,7 +18914,9 @@ Typr["U"] = {
       if (!BlobCtor || !URLApi || typeof URLApi.createObjectURL !== 'function') {
         throw new Error('当前浏览器不支持打开本地离线复习页');
       }
-      const blob = new BlobCtor([html], { type: 'text/html;charset=utf-8' });
+      const offlinePage = global.CxrOfflinePage;
+      const content = offlinePage ? offlinePage.restoreOriginalLink(html) : html;
+      const blob = new BlobCtor([content], { type: 'text/html;charset=utf-8' });
       const blobUrl = URLApi.createObjectURL(blob);
       if (replaceCurrent) {
         win.location.replace(blobUrl);
@@ -21345,6 +21347,46 @@ Typr["U"] = {
     else head.insertBefore(node, head.firstChild || null);
   }
 
+  function addOriginalLink(doc) {
+    const meta = doc.querySelector('meta[name="cxr-review-meta"]');
+    if (!meta || doc.querySelector('.cxr-offline-original')) return false;
+    let url;
+    try {
+      url = new URL(JSON.parse(meta.content).sourceUrl);
+    } catch (_) {
+      return false;
+    }
+    if (url.protocol !== 'https:' && url.protocol !== 'http:') return false;
+
+    const title = findTitleNode(doc);
+    const firstQuestion = doc.querySelector('.cxr-offline-question');
+    if (!firstQuestion) return false;
+    const link = doc.createElement('a');
+    link.className = 'cxr-offline-original';
+    link.href = url.href;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    link.title = '在新标签页打开原学习通页面';
+    link.textContent = '返回原考试/作业 ↗';
+    if (title) title.append(link);
+    else firstQuestion.before(link);
+
+    const style = doc.createElement('style');
+    style.textContent = `
+      a.cxr-offline-original{display:inline-block;vertical-align:middle;margin-inline-start:12px;padding:4px 10px;border:1px solid #b9cdf7;border-radius:7px;background:#eef4ff;color:#285dc7;font:600 13px/1.4 system-ui,"Microsoft YaHei",sans-serif;text-decoration:none;white-space:nowrap}
+      a.cxr-offline-original:hover{background:#dfeaff;text-decoration:none}
+      a.cxr-offline-original:focus-visible{outline:2px solid #285dc7;outline-offset:2px}
+    `;
+    doc.head.append(style);
+    return true;
+  }
+
+  function restoreOriginalLink(html) {
+    if (!html.includes('cxr-review-meta') || html.includes('class="cxr-offline-original"')) return html;
+    const doc = new DOMParser().parseFromString(html, 'text/html');
+    return addOriginalLink(doc) ? '<!doctype html>\n' + doc.documentElement.outerHTML : html;
+  }
+
   function buildOfflineDocument(sourceDoc, options = {}) {
     const questions = findQuestions(sourceDoc);
     if (!questions.length) throw new Error('当前页面没有识别到可直接保存的作业或考试内容');
@@ -21407,6 +21449,7 @@ Typr["U"] = {
       hasSidebar: !!resolvedSidebar
     };
     attachReviewMeta(clone, reviewMeta);
+    addOriginalLink(clone);
 
     // 保持原页面里正文距离视口顶部的留白（去掉顶部栏后仍与原页对齐）
     if (cloneRoot.parentElement === clone.body && originalTop > 0) {
@@ -21755,6 +21798,7 @@ Typr["U"] = {
   global.CxrOfflinePage = {
     buildOfflineDocument,
     buildStoredOfflinePage,
+    restoreOriginalLink,
     hasExamContent,
     cleanFileName
   };
