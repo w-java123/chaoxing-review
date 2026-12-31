@@ -2,7 +2,7 @@
 // @name         学习通题目导出-本地复习版
 // @namespace    local.chaoxing-review
 // @license      GPL-3.0
-// @version      1.19.3
+// @version      1.19.4
 // @run-at       document-start
 // @description  学习通考试与作业复习：保留本地复习库；按 Ctrl+S 把当前作业/考试保存为空白离线复习页（只含题目内容、默认未作答）；复习库可选择本地文件夹作为根目录，像文件管理器一样读取目录结构、新建/移动文件夹和 HTML，点条目直接打开复习。
 // @homepageURL  https://github.com/w-java123/chaoxing-review
@@ -18915,7 +18915,7 @@ Typr["U"] = {
         throw new Error('当前浏览器不支持打开本地离线复习页');
       }
       const offlinePage = global.CxrOfflinePage;
-      const content = offlinePage ? offlinePage.restoreOriginalLink(html) : html;
+      const content = offlinePage ? offlinePage.prepareOfflineHtmlForOpening(html) : html;
       const blob = new BlobCtor([content], { type: 'text/html;charset=utf-8' });
       const blobUrl = URLApi.createObjectURL(blob);
       if (replaceCurrent) {
@@ -20568,7 +20568,7 @@ Typr["U"] = {
     '.answer-sheet',
     '[class*="answer"][class*="card"]'
   ].join(', ');
-  const ANSWER_SELECTOR = '.mark_answer, .newAnswerBx .correctAnswerBx, .correctAnswerBx, .rightAnswerContent';
+  const ANSWER_SELECTOR = '.mark_answer, .newAnswerBx .correctAnswerBx, .correctAnswerBx, .rightAnswerContent, .mark_key .colorGreen, .mark_fill.colorGreen';
   const STUDENT_ANSWER_SELECTOR = [
     '.stuAnswerContent',
     '.myanswer',
@@ -21033,17 +21033,29 @@ Typr["U"] = {
   function prepareQuestionAnswers(doc, questionNodes) {
     questionNodes.forEach(question => {
       question.classList.add('cxr-offline-question');
-      const blocks = collectAnswerBlocks(question).filter(block => {
-        return String(block.textContent || '').trim().length > 0 || !!block.querySelector('img, video, audio');
-      });
-      if (!blocks.length) return;
-      blocks.forEach(block => block.classList.add('cxr-offline-answer'));
+      question.classList.remove('is-answer-open');
+      question.querySelector('[data-cxr-offline-answer-toggle]')?.remove();
+      const blocks = collectAnswerBlocks(question);
+      const panel = doc.createElement('div');
+      panel.className = 'cxr-offline-answer';
+      for (const block of blocks) {
+        const content = String(block.textContent || '').trim().replace(/^(?:正确|参考)答案\s*[:：]?\s*$/, '');
+        if (content || block.querySelector('img, video, audio')) {
+          block.classList.remove('cxr-offline-answer');
+          panel.append(block);
+        } else {
+          block.remove();
+        }
+      }
+      if (!panel.firstChild) panel.textContent = '此复习页未保存本题的官方答案。';
+
       const button = doc.createElement('button');
       button.type = 'button';
       button.className = 'cxr-offline-answer-btn';
-      button.textContent = '查看本题答案';
+      button.textContent = '显示答案';
+      button.setAttribute('aria-expanded', 'false');
       button.setAttribute('data-cxr-offline-answer-toggle', '1');
-      blocks[0].parentNode.insertBefore(button, blocks[0]);
+      question.append(button, panel);
     });
   }
 
@@ -21212,7 +21224,8 @@ Typr["U"] = {
           var owner = answerButton.closest('.cxr-offline-question');
           if (!owner) return;
           var opened = owner.classList.toggle('is-answer-open');
-          answerButton.textContent = opened ? '收起本题答案' : '查看本题答案';
+          answerButton.textContent = opened ? '隐藏答案' : '显示答案';
+          answerButton.setAttribute('aria-expanded', String(opened));
           event.preventDefault();
           return;
         }
@@ -21328,8 +21341,12 @@ Typr["U"] = {
       doc.body.appendChild(toggle);
     }
 
+    installOfflineRuntime(doc);
+  }
+
+  function installOfflineRuntime(doc) {
     const runtime = doc.createElement('script');
-    runtime.setAttribute('data-cxr-offline-runtime', '1');
+    runtime.setAttribute('data-cxr-offline-runtime', '2');
     runtime.textContent = `(${offlineRuntime.toString()})();`;
     doc.body.appendChild(runtime);
   }
@@ -21381,10 +21398,18 @@ Typr["U"] = {
     return true;
   }
 
-  function restoreOriginalLink(html) {
-    if (!html.includes('cxr-review-meta') || html.includes('class="cxr-offline-original"')) return html;
+  function prepareOfflineHtmlForOpening(html) {
+    if (!html.includes('cxr-review-meta')) return html;
+    if (html.includes('data-cxr-offline-runtime="2"') && html.includes('class="cxr-offline-original"')) return html;
     const doc = new DOMParser().parseFromString(html, 'text/html');
-    return addOriginalLink(doc) ? '<!doctype html>\n' + doc.documentElement.outerHTML : html;
+    const addedLink = addOriginalLink(doc);
+    const previousRuntime = doc.querySelector('script[data-cxr-offline-runtime="1"]');
+    if (previousRuntime) {
+      prepareQuestionAnswers(doc, Array.from(doc.querySelectorAll('.cxr-offline-question')));
+      previousRuntime.remove();
+      installOfflineRuntime(doc);
+    }
+    return addedLink || previousRuntime ? '<!doctype html>\n' + doc.documentElement.outerHTML : html;
   }
 
   function buildOfflineDocument(sourceDoc, options = {}) {
@@ -21798,7 +21823,7 @@ Typr["U"] = {
   global.CxrOfflinePage = {
     buildOfflineDocument,
     buildStoredOfflinePage,
-    restoreOriginalLink,
+    prepareOfflineHtmlForOpening,
     hasExamContent,
     cleanFileName
   };
