@@ -2,7 +2,7 @@
 // @name         学习通题目导出-本地复习版
 // @namespace    local.chaoxing-review
 // @license      GPL-3.0
-// @version      1.20.3
+// @version      1.20.4
 // @run-at       document-start
 // @description  学习通考试与作业复习：保留本地复习库；按 Ctrl+S 把当前作业/考试保存为空白离线复习页（只含题目内容、默认未作答）；复习库可选择本地文件夹作为根目录，像文件管理器一样读取目录结构、新建/移动文件夹和 HTML，点条目直接打开复习。
 // @homepageURL  https://github.com/w-java123/chaoxing-review
@@ -21089,7 +21089,17 @@ Typr["U"] = {
     });
   }
 
+  function removeReviewPageExtras(root) {
+    root.querySelectorAll([
+      '.detailsHead .infoHead',
+      '.detailsHead .analysisCard',
+      '.detailsHead .resultNum',
+      `:is(${QUESTION_SELECTOR}, .cxr-offline-question) :is(.aiAssistant, .work-ai-feedback-fallback, .mark_score)`
+    ].join(', ')).forEach(node => node.remove());
+  }
+
   function cleanContentRoot(root) {
+    removeReviewPageExtras(root);
     root.querySelectorAll(NOISE_SELECTOR).forEach(node => {
       if (!node.isConnected) return;
       if (root.contains(node)) node.remove();
@@ -21515,7 +21525,7 @@ Typr["U"] = {
     actions.append(button, status);
 
     const runtime = doc.createElement('script');
-    runtime.setAttribute('data-cxr-offline-runtime', '7');
+    runtime.setAttribute('data-cxr-offline-runtime', '8');
     runtime.textContent = `(${offlineRuntime.toString()})();`;
     doc.body.appendChild(runtime);
   }
@@ -21579,14 +21589,15 @@ Typr["U"] = {
 
   function prepareOfflineHtmlForOpening(html, enableAi) {
     if (!html.includes('cxr-review-meta')) return { html, aiEnabled: false };
-    const current = html.includes('data-cxr-offline-runtime="7"');
+    const current = html.includes('data-cxr-offline-runtime="8"');
     const needsAi = enableAi && html.includes('data-cxr-ai-answer=');
     if (current && !needsAi && html.includes('class="cxr-offline-original"')) return { html, aiEnabled: false };
     const doc = new DOMParser().parseFromString(html, 'text/html');
     const addedLink = addOriginalLink(doc);
-    const previousRuntime = doc.querySelector('script[data-cxr-offline-runtime="1"], script[data-cxr-offline-runtime="2"], script[data-cxr-offline-runtime="3"], script[data-cxr-offline-runtime="4"], script[data-cxr-offline-runtime="5"], script[data-cxr-offline-runtime="6"]');
+    const previousRuntime = doc.querySelector('script[data-cxr-offline-runtime="1"], script[data-cxr-offline-runtime="2"], script[data-cxr-offline-runtime="3"], script[data-cxr-offline-runtime="4"], script[data-cxr-offline-runtime="5"], script[data-cxr-offline-runtime="6"], script[data-cxr-offline-runtime="7"]');
     if (previousRuntime) {
       const previousVersion = previousRuntime.getAttribute('data-cxr-offline-runtime');
+      removeReviewPageExtras(doc);
       if (previousVersion === '5') {
         for (const panel of doc.querySelectorAll('.cxr-offline-question > .cxr-offline-answer')) {
           if (panel.hasAttribute('data-cxr-ai-answer')) {
@@ -21595,11 +21606,11 @@ Typr["U"] = {
           }
           appendAiAnswer(doc, panel);
         }
-      } else if (previousVersion !== '6') {
+      } else if (previousVersion !== '6' && previousVersion !== '7') {
         prepareQuestionAnswers(doc, Array.from(doc.querySelectorAll('.cxr-offline-question')));
       }
       const oldButton = doc.querySelector('[data-cxr-offline-clear-progress]');
-      const oldActions = previousVersion === '6' ? oldButton?.parentElement : null;
+      const oldActions = ['6', '7'].includes(previousVersion) ? oldButton?.parentElement : null;
       oldButton?.remove();
       if (oldActions && oldActions.style.display === 'flex') {
         oldActions.before(...oldActions.children);
@@ -21609,7 +21620,7 @@ Typr["U"] = {
       previousRuntime.remove();
       installOfflineRuntime(doc);
     }
-    const runtime = doc.querySelector('script[data-cxr-offline-runtime="7"]');
+    const runtime = doc.querySelector('script[data-cxr-offline-runtime="8"]');
     if (enableAi && runtime?.textContent === `(${offlineRuntime.toString()})();` && doc.querySelector('[data-cxr-ai-answer]')) {
       const nonce = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
       const policy = doc.createElement('meta');
