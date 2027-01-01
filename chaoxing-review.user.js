@@ -2,7 +2,7 @@
 // @name         学习通题目导出-本地复习版
 // @namespace    local.chaoxing-review
 // @license      GPL-3.0
-// @version      1.20.4
+// @version      1.20.6
 // @run-at       document-start
 // @description  学习通考试与作业复习：保留本地复习库；按 Ctrl+S 把当前作业/考试保存为空白离线复习页（只含题目内容、默认未作答）；复习库可选择本地文件夹作为根目录，像文件管理器一样读取目录结构、新建/移动文件夹和 HTML，点条目直接打开复习。
 // @homepageURL  https://github.com/w-java123/chaoxing-review
@@ -21340,8 +21340,24 @@ Typr["U"] = {
       var items = sidebarItems();
       if (items[index]) setCurrent(items[index]);
     }
+    function alignAnswerControls() {
+      questions().forEach(function (question) {
+        var stem = question.querySelector('.mark_name, .Zy_TItle, h3');
+        if (!stem) return;
+        var stemStyle = getComputedStyle(stem);
+        var questionStyle = getComputedStyle(question);
+        var textLeft = stem.getBoundingClientRect().left + parseFloat(stemStyle.paddingLeft) + parseFloat(stemStyle.borderLeftWidth);
+        var contentLeft = question.getBoundingClientRect().left + parseFloat(questionStyle.paddingLeft) + parseFloat(questionStyle.borderLeftWidth);
+        var offset = Math.max(0, textLeft - contentLeft) + 'px';
+        question.querySelectorAll(':scope > [data-cxr-offline-answer-toggle], :scope > .cxr-offline-answer').forEach(function (node) {
+          node.style.marginLeft = offset;
+        });
+      });
+    }
     function init() {
       removeNoise();
+      alignAnswerControls();
+      window.addEventListener('resize', alignAnswerControls);
       progressStatus = document.querySelector('.cxr-offline-progress-status');
       progressKey = makeProgressKey();
       restoreProgress();
@@ -21510,7 +21526,8 @@ Typr["U"] = {
     actions.style.cssText = 'display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:8px';
     const sidebar = doc.querySelector('.cxr-offline-sidebar');
     if (sidebar) {
-      actions.style.justifyContent = 'flex-start';
+      actions.style.justifyContent = 'center';
+      actions.style.paddingBlockStart = '12px';
       actions.style.marginBlockEnd = '12px';
       if (link) {
         link.style.marginInlineStart = '0';
@@ -21522,10 +21539,18 @@ Typr["U"] = {
       actions.append(link);
     } else if (title) title.after(actions);
     else doc.querySelector('.cxr-offline-question')?.before(actions);
-    actions.append(button, status);
+    actions.append(button);
+    if (sidebar) {
+      status.style.cssText += ';display:block;text-align:center;margin-inline-start:0';
+      actions.after(status);
+    } else actions.append(status);
+
+    const answerStyle = doc.createElement('style');
+    answerStyle.textContent = '.cxr-offline-answer > [data-cxr-ai-answer] { clear: both; }';
+    doc.head.append(answerStyle);
 
     const runtime = doc.createElement('script');
-    runtime.setAttribute('data-cxr-offline-runtime', '8');
+    runtime.setAttribute('data-cxr-offline-runtime', '9');
     runtime.textContent = `(${offlineRuntime.toString()})();`;
     doc.body.appendChild(runtime);
   }
@@ -21589,12 +21614,12 @@ Typr["U"] = {
 
   function prepareOfflineHtmlForOpening(html, enableAi) {
     if (!html.includes('cxr-review-meta')) return { html, aiEnabled: false };
-    const current = html.includes('data-cxr-offline-runtime="8"');
+    const current = html.includes('data-cxr-offline-runtime="9"');
     const needsAi = enableAi && html.includes('data-cxr-ai-answer=');
     if (current && !needsAi && html.includes('class="cxr-offline-original"')) return { html, aiEnabled: false };
     const doc = new DOMParser().parseFromString(html, 'text/html');
     const addedLink = addOriginalLink(doc);
-    const previousRuntime = doc.querySelector('script[data-cxr-offline-runtime="1"], script[data-cxr-offline-runtime="2"], script[data-cxr-offline-runtime="3"], script[data-cxr-offline-runtime="4"], script[data-cxr-offline-runtime="5"], script[data-cxr-offline-runtime="6"], script[data-cxr-offline-runtime="7"]');
+    const previousRuntime = doc.querySelector('script[data-cxr-offline-runtime="1"], script[data-cxr-offline-runtime="2"], script[data-cxr-offline-runtime="3"], script[data-cxr-offline-runtime="4"], script[data-cxr-offline-runtime="5"], script[data-cxr-offline-runtime="6"], script[data-cxr-offline-runtime="7"], script[data-cxr-offline-runtime="8"]');
     if (previousRuntime) {
       const previousVersion = previousRuntime.getAttribute('data-cxr-offline-runtime');
       removeReviewPageExtras(doc);
@@ -21606,11 +21631,11 @@ Typr["U"] = {
           }
           appendAiAnswer(doc, panel);
         }
-      } else if (previousVersion !== '6' && previousVersion !== '7') {
+      } else if (!['6', '7', '8'].includes(previousVersion)) {
         prepareQuestionAnswers(doc, Array.from(doc.querySelectorAll('.cxr-offline-question')));
       }
       const oldButton = doc.querySelector('[data-cxr-offline-clear-progress]');
-      const oldActions = ['6', '7'].includes(previousVersion) ? oldButton?.parentElement : null;
+      const oldActions = ['6', '7', '8'].includes(previousVersion) ? oldButton?.parentElement : null;
       oldButton?.remove();
       if (oldActions && oldActions.style.display === 'flex') {
         oldActions.before(...oldActions.children);
@@ -21620,7 +21645,7 @@ Typr["U"] = {
       previousRuntime.remove();
       installOfflineRuntime(doc);
     }
-    const runtime = doc.querySelector('script[data-cxr-offline-runtime="8"]');
+    const runtime = doc.querySelector('script[data-cxr-offline-runtime="9"]');
     if (enableAi && runtime?.textContent === `(${offlineRuntime.toString()})();` && doc.querySelector('[data-cxr-ai-answer]')) {
       const nonce = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
       const policy = doc.createElement('meta');
