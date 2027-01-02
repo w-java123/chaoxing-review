@@ -5,7 +5,7 @@
 ## 安装
 
 1. 在浏览器中安装 Tampermonkey（篡改猴）。
-2. 点击脚本安装地址：[GitHub 直接安装](https://raw.githubusercontent.com/w-java123/chaoxing-review/master/chaoxing-review.user.js)。如果已装过旧版，Tampermonkey 会提示更新，确认覆盖原脚本即可。
+2. 点击脚本安装地址：[Greasy Fork（油叉）安装](https://greasyfork.org/zh-CN/scripts/614342-%E5%AD%A6%E4%B9%A0%E9%80%9A%E9%A2%98%E7%9B%AE%E5%AF%BC%E5%87%BA-%E6%9C%AC%E5%9C%B0%E5%A4%8D%E4%B9%A0%E7%89%88) 或 [GitHub 直接安装](https://raw.githubusercontent.com/w-java123/chaoxing-review/master/chaoxing-review.user.js)。如果已装过旧版，Tampermonkey 会提示更新，确认覆盖原脚本即可。
 3. 如果已经启用了同作者的原始导出脚本，停用或删除原脚本，只保留本脚本，避免页面出现两套面板和重复启动。
 4. 刷新学习通页面，只会显示右下角可拖动的复习库快捷组件，包含「加入复习库」「打开刚加入的题库」「打开复习库」三个按钮；原导出脚本的大面板和弹窗会被隐藏。
 
