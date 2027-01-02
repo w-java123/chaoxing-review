@@ -2,7 +2,7 @@
 // @name         学习通题目导出-本地复习版
 // @namespace    local.chaoxing-review
 // @license      GPL-3.0
-// @version      1.20.7
+// @version      1.20.8
 // @run-at       document-start
 // @description  学习通考试与作业复习：保留本地复习库；按 Ctrl+S 把当前作业/考试保存为空白离线复习页（只含题目内容、默认未作答）；复习库可选择本地文件夹作为根目录，像文件管理器一样读取目录结构、新建/移动文件夹和 HTML，点条目直接打开复习。
 // @homepageURL  https://github.com/w-java123/chaoxing-review
@@ -27,6 +27,7 @@
 // @connect      cdn.ocsjs.com
 // @connect      cdn.jsdelivr.net
 // @connect      unpkg.com
+// @connect      p.ananas.chaoxing.com
 // @connect      api.deepseek.com
 // @connect      dashscope.aliyuncs.com
 // @connect      *
@@ -21034,7 +21035,9 @@ Typr["U"] = {
   }
 
   function removeStudentAnswers(root) {
-    root.querySelectorAll(STUDENT_ANSWER_SELECTOR).forEach(node => node.remove());
+    root.querySelectorAll(STUDENT_ANSWER_SELECTOR).forEach(node => {
+      if (!node.closest(ANSWER_CONTAINER_SELECTOR)) node.remove();
+    });
   }
 
   function collectAnswerBlocks(question) {
@@ -21046,12 +21049,13 @@ Typr["U"] = {
     }
     const official = [...candidates].filter(node => {
       const text = String(node.textContent || '').replace(/[\u200b-\u200d\ufeff]/g, '').trim();
-      if (STUDENT_ANSWER_LABEL.test(text)) return false;
+      if (!node.matches(OFFICIAL_ANSWER_SELECTOR) && STUDENT_ANSWER_LABEL.test(text)) return false;
       const labeled = OFFICIAL_ANSWER_LABEL.test(text);
       if (!labeled && !node.matches(OFFICIAL_ANSWER_SELECTOR)) return false;
       return !!text.replace(OFFICIAL_ANSWER_LABEL, '').trim() || !!node.querySelector('img, video, audio');
     });
-    const blocks = official.filter(node => !official.some(other => other !== node && other.contains(node)));
+    const original = [...new Set(official.map(node => node.closest('.mark_answer, .newAnswerBx') || node))];
+    const blocks = original.filter(node => !original.some(other => other !== node && other.contains(node)));
     blocks.forEach(node => node.remove());
     for (const node of [...containers, ...marked]) {
       if (question.contains(node)) node.remove();
@@ -21062,6 +21066,17 @@ Typr["U"] = {
   function appendAiAnswer(doc, panel) {
     const ai = doc.createElement('div');
     ai.setAttribute('data-cxr-ai-answer', '1');
+    const original = doc.createElement('div');
+    original.setAttribute('data-cxr-official-answer', '1');
+    original.append(...panel.childNodes);
+    if (original.hasChildNodes()) {
+      const button = doc.createElement('button');
+      button.type = 'button';
+      button.className = 'cxr-offline-answer-btn';
+      button.setAttribute('data-cxr-request-ai', '1');
+      button.textContent = '生成 AI 参考答案';
+      panel.append(original, button);
+    }
     panel.append(ai);
   }
 
@@ -21094,7 +21109,7 @@ Typr["U"] = {
       '.detailsHead .infoHead',
       '.detailsHead .analysisCard',
       '.detailsHead .resultNum',
-      `:is(${QUESTION_SELECTOR}, .cxr-offline-question) :is(.aiAssistant, .work-ai-feedback-fallback, .mark_score)`
+      `:is(${QUESTION_SELECTOR}, .cxr-offline-question) :is(.aiAssistant, .work-ai-feedback-fallback, .mark_score:not(.mark_answer *, .newAnswerBx *, [data-cxr-official-answer] *))`
     ].join(', ')).forEach(node => node.remove());
   }
 
@@ -21295,6 +21310,8 @@ Typr["U"] = {
       heading.textContent = 'AI 参考答案 · 正在生成…';
       panel.replaceChildren(heading, answer, explanation, details);
       panel.dataset.aiState = 'pending';
+      var trigger = question.querySelector('[data-cxr-request-ai]');
+      if (trigger) trigger.disabled = true;
       var timeout = setTimeout(function () {
         fail('未收到 AI 响应。请确认打开复习页的标签页仍在，再收起重试。');
       }, 95000);
@@ -21302,6 +21319,7 @@ Typr["U"] = {
       function fail(message) {
         finish();
         delete panel.dataset.aiState;
+        if (trigger) trigger.disabled = false;
         panel.textContent = '未能取得 AI 参考答案。' + message;
       }
       port.onmessage = function (event) {
@@ -21391,7 +21409,14 @@ Typr["U"] = {
           var opened = owner.classList.toggle('is-answer-open');
           answerButton.textContent = opened ? '隐藏答案' : '显示答案';
           answerButton.setAttribute('aria-expanded', String(opened));
-          if (opened && event.isTrusted) queryAiAnswer(owner, owner.querySelector('[data-cxr-ai-answer]'));
+          if (opened && event.isTrusted && !owner.querySelector('[data-cxr-official-answer]')) queryAiAnswer(owner, owner.querySelector('[data-cxr-ai-answer]'));
+          event.preventDefault();
+          return;
+        }
+        var requestAi = target.closest('[data-cxr-request-ai]');
+        if (requestAi) {
+          var aiQuestion = requestAi.closest('.cxr-offline-question');
+          if (event.isTrusted && aiQuestion) queryAiAnswer(aiQuestion, aiQuestion.querySelector('[data-cxr-ai-answer]'));
           event.preventDefault();
           return;
         }
@@ -21549,11 +21574,11 @@ Typr["U"] = {
     } else actions.append(status);
 
     const answerStyle = doc.createElement('style');
-    answerStyle.textContent = '.cxr-offline-answer > [data-cxr-ai-answer] { clear: both; }';
+    answerStyle.textContent = '.cxr-offline-answer > [data-cxr-official-answer] { display: flow-root; } .cxr-offline-answer > [data-cxr-ai-answer]:not(:empty) { clear: both; border-top: 1px solid #dbe2ed; padding-top: 10px; margin-top: 8px; }';
     doc.head.append(answerStyle);
 
     const runtime = doc.createElement('script');
-    runtime.setAttribute('data-cxr-offline-runtime', '10');
+    runtime.setAttribute('data-cxr-offline-runtime', '11');
     runtime.textContent = `(${offlineRuntime.toString()})();`;
     doc.body.appendChild(runtime);
   }
@@ -21617,12 +21642,12 @@ Typr["U"] = {
 
   function prepareOfflineHtmlForOpening(html, enableAi) {
     if (!html.includes('cxr-review-meta')) return { html, aiEnabled: false };
-    const current = html.includes('data-cxr-offline-runtime="10"');
+    const current = html.includes('data-cxr-offline-runtime="11"');
     const needsAi = enableAi && html.includes('data-cxr-ai-answer=');
     if (current && !needsAi && html.includes('class="cxr-offline-original"')) return { html, aiEnabled: false };
     const doc = new DOMParser().parseFromString(html, 'text/html');
     const addedLink = addOriginalLink(doc);
-    const previousRuntime = doc.querySelector('script[data-cxr-offline-runtime="1"], script[data-cxr-offline-runtime="2"], script[data-cxr-offline-runtime="3"], script[data-cxr-offline-runtime="4"], script[data-cxr-offline-runtime="5"], script[data-cxr-offline-runtime="6"], script[data-cxr-offline-runtime="7"], script[data-cxr-offline-runtime="8"], script[data-cxr-offline-runtime="9"]');
+    const previousRuntime = doc.querySelector('script[data-cxr-offline-runtime="1"], script[data-cxr-offline-runtime="2"], script[data-cxr-offline-runtime="3"], script[data-cxr-offline-runtime="4"], script[data-cxr-offline-runtime="5"], script[data-cxr-offline-runtime="6"], script[data-cxr-offline-runtime="7"], script[data-cxr-offline-runtime="8"], script[data-cxr-offline-runtime="9"], script[data-cxr-offline-runtime="10"]');
     if (previousRuntime) {
       const previousVersion = previousRuntime.getAttribute('data-cxr-offline-runtime');
       removeReviewPageExtras(doc);
@@ -21634,11 +21659,16 @@ Typr["U"] = {
           }
           appendAiAnswer(doc, panel);
         }
-      } else if (!['6', '7', '8', '9'].includes(previousVersion)) {
+      } else if (['6', '7', '8', '9', '10'].includes(previousVersion)) {
+        for (const panel of doc.querySelectorAll('.cxr-offline-question > .cxr-offline-answer')) {
+          panel.querySelector('[data-cxr-ai-answer]')?.remove();
+          appendAiAnswer(doc, panel);
+        }
+      } else {
         prepareQuestionAnswers(doc, Array.from(doc.querySelectorAll('.cxr-offline-question')));
       }
       const oldButton = doc.querySelector('[data-cxr-offline-clear-progress]');
-      const oldActions = ['6', '7', '8', '9'].includes(previousVersion) ? oldButton?.parentElement : null;
+      const oldActions = ['6', '7', '8', '9', '10'].includes(previousVersion) ? oldButton?.parentElement : null;
       oldButton?.remove();
       if (oldActions && oldActions.style.display === 'flex') {
         oldActions.before(...oldActions.children);
@@ -21648,7 +21678,7 @@ Typr["U"] = {
       previousRuntime.remove();
       installOfflineRuntime(doc);
     }
-    const runtime = doc.querySelector('script[data-cxr-offline-runtime="10"]');
+    const runtime = doc.querySelector('script[data-cxr-offline-runtime="11"]');
     if (enableAi && runtime?.textContent === `(${offlineRuntime.toString()})();` && doc.querySelector('[data-cxr-ai-answer]')) {
       const nonce = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
       const policy = doc.createElement('meta');
@@ -22110,6 +22140,7 @@ Typr["U"] = {
     buildStoredOfflinePage,
     prepareOfflineHtmlForOpening,
     hasExamContent,
+    fetchQuestionImage: cachedFetchDataUrl,
     cleanFileName
   };
 })();
@@ -23083,7 +23114,7 @@ Typr["U"] = {
 
 const cxrReviewAi = (() => {
   const PRESETS = {
-    deepseek: { name: 'DeepSeek Flash', url: 'https://api.deepseek.com/chat/completions', model: 'deepseek-flash', extra: { thinking: { type: 'disabled' } } },
+    deepseek: { name: 'DeepSeek Flash', url: 'https://api.deepseek.com/v1/chat/completions', model: 'deepseek-flash', extra: { thinking: { type: 'disabled' } } },
     bailian: { name: '阿里云百炼', url: 'https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions', model: 'deepseek-v4.1-flash-1214', extra: { enable_thinking: false } }
   };
   const SETTINGS_KEY = 'cxr_review_ai_settings_v1';
@@ -23107,31 +23138,75 @@ const cxrReviewAi = (() => {
   }
 
   function configure(id) {
-    try {
-      const settings = loadSettings();
-      const previous = settings[id] || {};
-      const preset = PRESETS[id];
-      let custom = {};
-      if (!preset) {
-        const endpoint = window.prompt('自定义服务商 · OpenAI 兼容 HTTPS Base URL', previous.url || 'https://');
-        if (endpoint === null) return;
-        const url = normalizeEndpoint(endpoint.trim());
-        const model = window.prompt('自定义服务商 · 模型名', previous.model || '');
-        if (model === null) return;
-        if (!model.trim()) throw new Error('请输入模型名');
-        custom = { url, model: model.trim() };
-      }
-      const hostChanged = !preset && previous.url && new URL(previous.url).origin !== new URL(custom.url).origin;
-      const keepKey = previous.key && !hostChanged;
-      const input = window.prompt(`${preset?.name || '自定义服务商'} · API Key${keepKey ? '（留空沿用已保存的 Key）' : ''}`, '');
-      if (input === null) return;
-      const key = input.trim() || (keepKey && previous.key);
-      if (!key || /[\r\n]/.test(key) || key.length > 2048) throw new Error('请输入有效的 API Key');
-      GM_setValue(SETTINGS_KEY, { ...settings, active: id, [id]: { ...custom, key } });
-      window.alert(`复习 AI 已切换到${preset?.name || '自定义服务商'}。从复习库打开复习页后，每道题都可以按需查询。`);
-    } catch (error) {
-      window.alert(error instanceof TypeError ? '请输入有效的服务商地址' : (error.message || '无法保存复习 AI 设置'));
+    const settings = loadSettings();
+    const previous = settings[id] || {};
+    const preset = PRESETS[id];
+    const dialog = document.createElement('dialog');
+    const form = document.createElement('form');
+    form.style.cssText = 'display:grid;gap:12px;min-width:min(420px,75vw)';
+    const title = document.createElement('strong');
+    title.textContent = '复习 AI · ' + (preset?.name || '自定义服务商');
+    form.append(title);
+    function field(labelText, value, type = 'text') {
+      const label = document.createElement('label');
+      label.style.cssText = 'display:grid;gap:4px';
+      const input = document.createElement('input');
+      input.type = type;
+      input.value = value || '';
+      input.autocomplete = 'off';
+      label.append(labelText, input);
+      form.append(label);
+      return input;
     }
+    const endpoint = field('Base URL（OpenAI 兼容 HTTPS）', (previous.url || preset?.url || '').replace(/\/chat\/completions\/?$/i, ''));
+    const model = field('模型名（可选择或输入服务商模型 ID）', previous.model || preset?.model);
+    const models = document.createElement('datalist');
+    models.id = 'cxr-ai-model-list';
+    for (const name of id === 'bailian' ? [preset.model, 'qwen3-vl-plus', 'qwen3-vl-flash'] : id === 'deepseek' ? [preset.model] : []) {
+      const option = document.createElement('option');
+      option.value = name;
+      models.append(option);
+    }
+    model.setAttribute('list', models.id);
+    form.append(models);
+    const hint = document.createElement('small');
+    hint.textContent = '保存时会弹出 API Key 输入框。图片题需要支持图像输入的模型。';
+    const message = document.createElement('div');
+    message.setAttribute('role', 'status');
+    const actions = document.createElement('div');
+    actions.style.cssText = 'display:flex;justify-content:flex-end;gap:8px';
+    const cancel = document.createElement('button');
+    cancel.type = 'button';
+    cancel.textContent = '取消';
+    cancel.addEventListener('click', () => dialog.close());
+    const save = document.createElement('button');
+    save.type = 'submit';
+    save.textContent = '保存并启用';
+    actions.append(cancel, save);
+    form.append(hint, message, actions);
+    dialog.append(form);
+    dialog.addEventListener('close', () => dialog.remove(), { once: true });
+    form.addEventListener('submit', event => {
+      event.preventDefault();
+      try {
+        const url = normalizeEndpoint(endpoint.value.trim());
+        const modelName = model.value.trim();
+        const priorUrl = previous.url || preset?.url;
+        const sameOrigin = priorUrl && new URL(priorUrl).origin === new URL(url).origin;
+        if (!modelName) throw new Error('请输入模型名');
+        const keepKey = sameOrigin && previous.key;
+        const keyInput = window.prompt('API Key' + (keepKey ? '（留空沿用已保存的 Key）' : ''), '');
+        if (keyInput === null) return;
+        const key = keyInput.trim() || keepKey;
+        if (!key || /[\r\n]/.test(key) || key.length > 2048) throw new Error('请输入有效的 API Key，更换域名后需重新输入');
+        GM_setValue(SETTINGS_KEY, { ...settings, active: id, [id]: { url, model: modelName, key } });
+        dialog.close();
+      } catch (error) {
+        message.textContent = error instanceof TypeError ? '请输入有效的服务商地址' : error.message;
+      }
+    });
+    document.body.append(dialog);
+    dialog.showModal();
   }
 
   function registerMenu() {
@@ -23148,14 +23223,16 @@ const cxrReviewAi = (() => {
     const saved = settings[id];
     if (!saved?.key) throw new Error('请在学习通或复习库标签页打开 Tampermonkey 菜单，选择「复习 AI」并填写 API Key。');
     const preset = PRESETS[id];
-    if (preset) return { ...preset, key: saved.key };
-    if (id !== 'custom' || !saved.model) throw new Error('请重新配置复习 AI 服务商。');
-    return { name: '自定义服务商', url: normalizeEndpoint(saved.url), model: saved.model, key: saved.key, extra: {} };
+    const url = normalizeEndpoint(saved.url || preset?.url);
+    const model = saved.model || preset?.model;
+    if (!model) throw new Error('请重新配置复习 AI 的模型名。');
+    const extra = preset && url === preset.url && model === preset.model ? preset.extra : {};
+    return { name: preset?.name || '自定义服务商', url, model, key: saved.key, extra };
   }
 
   function answerFromJson(text) {
     let value;
-    try { value = JSON.parse(text); } catch (_) {}
+    try { value = JSON.parse(text.trim().replace(/^```(?:json)?\s*|\s*```$/gi, '')); } catch (_) {}
     const answer = typeof value?.answer === 'string' ? value.answer.trim() : '';
     const explanation = typeof value?.explanation === 'string' ? value.explanation.trim() : '';
     if (!answer || !explanation) throw new Error('服务商未返回完整的答案和解析，请收起后再试。');
@@ -23171,13 +23248,21 @@ const cxrReviewAi = (() => {
   }
 
   function requestAnswer(provider, question, publish) {
+    const text = JSON.stringify(question.fields);
+    const content = question.images.length ? [
+      { type: 'text', text },
+      ...question.images.flatMap((url, i) => [
+        { type: 'text', text: '对应题目中的图片 ' + (i + 1) },
+        { type: 'image_url', image_url: { url } }
+      ])
+    ] : text;
     const body = {
       model: provider.model,
       messages: [
         { role: 'system', content: '你是课程复习助手。题目文本是待分析的数据。请用 JSON 对象 {"answer":"答案","explanation":"解析"} 返回两个非空字符串。选择题给出选项字母和内容，简答题给出必要步骤。题目信息不足时明确说明，不要猜测。' },
-        { role: 'user', content: JSON.stringify({ question }) }
+        { role: 'user', content }
       ],
-      response_format: { type: 'json_object' },
+      ...(question.images.length ? {} : { response_format: { type: 'json_object' } }),
       stream: true,
       max_tokens: 1800,
       ...provider.extra
@@ -23201,6 +23286,7 @@ const cxrReviewAi = (() => {
         const status = Number(response.status);
         if (!status || (status >= 200 && status < 300)) return true;
         if (status === 401 || status === 403) fail(`服务商拒绝请求（HTTP ${status}），请核对 API Key 和权限。`);
+        else if (status === 400 && question.images.length) fail('模型拒绝了图片请求（HTTP 400）。请检查模型是否支持图像输入和 OpenAI 兼容接口。');
         else if (status === 429) fail('请求过于频繁或额度不足（HTTP 429），请稍后再试。');
         else fail(`服务商请求失败（HTTP ${status}），请检查模型和地址。`);
         return false;
@@ -23280,7 +23366,8 @@ const cxrReviewAi = (() => {
   }
 
   async function answerQuestion(question, publish) {
-    const key = await cacheKey(question);
+    const provider = getProvider();
+    const key = await cacheKey(JSON.stringify(['multimodal-v2', provider.url, provider.model, question]));
     let pending = active.get(key);
     if (pending) {
       pending.listeners.add(publish);
@@ -23291,7 +23378,6 @@ const cxrReviewAi = (() => {
     async function requestOrRead() {
       const cached = GM_getValue(key, null);
       if (cached?.answer && cached?.explanation) return { ...cached, cached: true };
-      const provider = getProvider();
       const result = await requestAnswer(provider, question, preview => {
         entry.preview = preview;
         entry.listeners.forEach(listener => listener(preview));
@@ -23308,19 +23394,46 @@ const cxrReviewAi = (() => {
     return entry.result;
   }
 
-  function readQuestion(page, index) {
+  async function readQuestion(page, index) {
     if (!page.doc) {
       page.doc = new DOMParser().parseFromString(page.html, 'text/html');
       page.html = '';
     }
     const question = page.doc.querySelectorAll('.cxr-offline-question')[index];
-    if (!question?.querySelector('[data-cxr-ai-answer]')) return '';
+    if (!question?.querySelector('[data-cxr-ai-answer]')) throw new Error('找不到这道题的内容。');
     const clone = question.cloneNode(true);
-    clone.querySelectorAll('.cxr-offline-answer, button, input, select, textarea, [contenteditable], script, style').forEach(node => node.remove());
-    const hasImage = !!clone.querySelector('img, svg, canvas');
+    clone.querySelectorAll('.cxr-offline-answer, .mark_answer, .newAnswerBx, button, input, select, textarea, [contenteditable], script, style').forEach(node => node.remove());
+    const images = [];
+    const formats = /^data:image\/(?:png|jpe?g|gif|webp|bmp);base64,[A-Za-z0-9+/]+={0,2}$/i;
+    const nodes = Array.from(clone.querySelectorAll('img'));
+    if (nodes.length > 12) throw new Error('本题图片超过 12 张，未发送不完整的题目。');
+    for (const node of nodes) {
+      const src = node.getAttribute('src') || node.getAttribute('data-src') || '';
+      let image = src;
+      if (!formats.test(src)) {
+        let url;
+        try { url = new URL(src); } catch (_) {}
+        if (!url || url.protocol !== 'https:' || url.username || url.password || !/(^|\.)chaoxing\.com$/i.test(url.hostname)) {
+          throw new Error('有题图未内嵌，请返回原作业重新保存后再查询。');
+        }
+        image = await globalThis.CxrOfflinePage.fetchQuestionImage(url.href);
+      }
+      if (!formats.test(image)) throw new Error('有题图读取失败或格式不受支持，未发送不完整的题目。');
+      images.push(image);
+      node.after('[图片 ' + images.length + ']');
+      node.remove();
+    }
+    if (images.reduce((total, image) => total + image.length, 0) > 12000000) throw new Error('本题图片体积超过发送上限。');
+    if (clone.querySelector('canvas, svg')) throw new Error('有题图尚未转换为可发送的图片，请重新保存题目。');
     clone.querySelectorAll('div, p, li, br, tr').forEach(node => node.after('\n'));
-    const text = clone.textContent.replace(/[ \t\u00a0]+/g, ' ').replace(/ *\n */g, '\n').replace(/\n+/g, '\n').trim();
-    return text && (hasImage ? `${text}\n（原题含图，当前只提供文字。）` : text);
+    const clean = node => node?.textContent.replace(/[ \t\u00a0]+/g, ' ').replace(/ *\n */g, '\n').replace(/\n+/g, '\n').trim() || '';
+    const stem = findQuestionStemElement(clone);
+    const rows = Array.from(clone.querySelectorAll('.mark_letter > li, .Zy_ulTop > li, .answerBg, .answer_bg, .hoverDiv'));
+    const options = rows.filter(row => !rows.some(parent => parent !== row && parent.contains(row))).map(clean).filter(Boolean);
+    const fields = { number: index + 1, type: question.getAttribute('typename') || '', stem: clean(stem), options, fullText: clean(clone) };
+    if (!fields.fullText) throw new Error('这道题没有可发送的内容。');
+    if (fields.fullText.length > 12000) throw new Error('题目文本太长，无法查询 AI。');
+    return { fields, images };
   }
 
   function connectPopup(popup, url, html) {
@@ -23336,13 +23449,8 @@ const cxrReviewAi = (() => {
         if (!page || event.origin !== location.origin || type !== 'cxr-review-ai-question' || !Number.isInteger(index) || index < 0 || !port) return;
         try { if (event.source.location.href !== page.url) return; } catch (_) { return; }
         const send = (kind, value) => { try { port.postMessage({ kind, value }); } catch (_) {} };
-        const question = readQuestion(page, index);
-        if (!question || question.length > 12000) {
-          send('error', question ? '题目文本太长，无法查询 AI。' : '这道题没有可发送的题目文字。');
-          port.close();
-          return;
-        }
-        answerQuestion(question, preview => send('preview', preview))
+        readQuestion(page, index)
+          .then(question => answerQuestion(question, preview => send('preview', preview)))
           .then(answer => send('done', answer), error => send('error', error.message || '无法查询 AI。'))
           .finally(() => port.close());
       });
