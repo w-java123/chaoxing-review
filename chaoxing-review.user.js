@@ -2,10 +2,10 @@
 // @name         学习通题目导出-本地复习版
 // @namespace    local.chaoxing-review
 // @license      GPL-3.0
-// @version      1.20.11
+// @version      1.20.12
 // @run-at       document-start
 // @description  学习通考试与作业复习：保留本地复习库；按 Ctrl+S 把当前作业/考试保存为空白离线复习页（只含题目内容、默认未作答）；复习库可选择本地文件夹作为根目录，像文件管理器一样读取目录结构、新建/移动文件夹和 HTML，点条目直接打开复习。
-// @homepageURL  https://github.com/w-java123/chaoxing-review
+// @homepageURL  https://greasyfork.org/zh-CN/scripts/614342-%E5%AD%A6%E4%B9%A0%E9%80%9A%E9%A2%98%E7%9B%AE%E5%AF%BC%E5%87%BA-%E6%9C%AC%E5%9C%B0%E5%A4%8D%E4%B9%A0%E7%89%88
 // @supportURL   https://github.com/w-java123/chaoxing-review/issues
 // @downloadURL  https://raw.githubusercontent.com/w-java123/chaoxing-review/master/chaoxing-review.user.js
 // @updateURL    https://raw.githubusercontent.com/w-java123/chaoxing-review/master/chaoxing-review.user.js
