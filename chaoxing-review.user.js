@@ -2,7 +2,7 @@
 // @name         学习通题目导出-本地复习版
 // @namespace    local.chaoxing-review
 // @license      GPL-3.0
-// @version      1.20.8
+// @version      1.20.9
 // @run-at       document-start
 // @description  学习通考试与作业复习：保留本地复习库；按 Ctrl+S 把当前作业/考试保存为空白离线复习页（只含题目内容、默认未作答）；复习库可选择本地文件夹作为根目录，像文件管理器一样读取目录结构、新建/移动文件夹和 HTML，点条目直接打开复习。
 // @homepageURL  https://github.com/w-java123/chaoxing-review
@@ -15,6 +15,7 @@
 // @match        *://*.edu.cn/*
 // @match        *://xuexitong.com/*
 // @match        *://*.xuexitong.com/*
+// @match        file:///*
 // @require      https://unpkg.com/docx@8.5.0/build/index.umd.js
 // @require      https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js
 // @resource     XXT_FONT_TABLE https://cdn.ocsjs.com/resources/font/table.json
@@ -15946,7 +15947,7 @@ Typr["U"] = {
     setTimeout(iframeExtract, 3000);
     // 定时轮询兜底，应对 SPA 页面替换时 MutationObserver 遗漏。
     setInterval(iframeExtract, 2000);
-  } else {
+  } else if (location.protocol !== 'file:') {
     // 在顶层窗口中：正常创建 UI 并监听 iframe 回传数据
     if (document.readyState === 'loading') {
       document.addEventListener('DOMContentLoaded', createPanel);
@@ -18250,6 +18251,7 @@ Typr["U"] = {
             <span class="cxr-empty-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M3 7.5A2.5 2.5 0 0 1 5.5 5H10l2 2h6.5A2.5 2.5 0 0 1 21 9.5v8A2.5 2.5 0 0 1 18.5 20h-13A2.5 2.5 0 0 1 3 17.5z"/></svg></span>
             <h3>需要重新授权本地文件夹</h3>
             <p>已记住本地目录“${escapeHtml(localRootName || '本地文件夹')}”。浏览器重新打开后，需要你点一下授权按钮，才能继续读取里面的文件夹和 HTML；文件不会上传到网络。</p>
+            <p role="status" data-cxr-permission-status></p>
             <div class="cxr-q-actions" style="justify-content:center">
               <button type="button" class="cxr-btn cxr-btn-primary" data-cxr-action="local-request-permission">重新授权访问本地目录</button>
               <button type="button" class="cxr-btn" data-cxr-action="pick-local-dir">更换目录</button>
@@ -19035,8 +19037,20 @@ Typr["U"] = {
           return;
         }
         try {
-          const granted = await localFs.requestRootPermission(localRootHandle);
+          const request = localFs.requestRootPermission(localRootHandle);
+          const buttons = shadow.querySelectorAll('[data-cxr-action="local-request-permission"]');
+          buttons.forEach(button => { button.disabled = true; });
+          const status = shadow.querySelector('[data-cxr-permission-status]');
+          if (status) status.textContent = '正在等待浏览器授权。如果没有出现确认提示，请点「更换目录」重新选择同一个文件夹。';
+          let granted;
+          try {
+            granted = await request;
+          } finally {
+            buttons.forEach(button => { button.disabled = false; });
+            if (status) status.textContent = '';
+          }
           if (!granted) {
+            if (status) status.textContent = '没有获得目录访问权限。请重试，或用「更换目录」重新选择同一个文件夹。';
             toast('没有获得访问本地文件夹的权限', 'warning', 4200);
             return;
           }
@@ -21295,7 +21309,8 @@ Typr["U"] = {
     }
     function queryAiAnswer(question, panel) {
       if (!panel || panel.dataset.aiState === 'pending' || panel.dataset.aiState === 'ready') return;
-      if (!document.querySelector('meta[data-cxr-ai-enabled]') || !window.opener || window.opener.closed) {
+      var hasLocalBridge = !!document.documentElement.dataset.cxrLocalAiReady;
+      if (!hasLocalBridge && (!document.querySelector('meta[data-cxr-ai-enabled]') || !window.opener || window.opener.closed)) {
         panel.textContent = '请从复习库重新打开，并保留原标签页以查询 AI 参考答案。';
         return;
       }
@@ -21337,7 +21352,11 @@ Typr["U"] = {
         }
       };
       try {
-        window.opener.postMessage({ type: 'cxr-review-ai-question', index: questions().indexOf(question) }, location.origin, [channel.port2]);
+        if (hasLocalBridge) {
+          window.postMessage({ type: 'cxr-review-ai-question', index: questions().indexOf(question) }, '*', [channel.port2]);
+        } else {
+          window.opener.postMessage({ type: 'cxr-review-ai-question', index: questions().indexOf(question) }, location.origin, [channel.port2]);
+        }
       } catch (_) { fail('请从复习库重新打开此页。'); }
     }
     function updateToggle(button) {
@@ -21573,12 +21592,14 @@ Typr["U"] = {
       actions.after(status);
     } else actions.append(status);
 
+    doc.head.querySelectorAll('style[data-cxr-answer-style]').forEach(node => node.remove());
     const answerStyle = doc.createElement('style');
-    answerStyle.textContent = '.cxr-offline-answer > [data-cxr-official-answer] { display: flow-root; } .cxr-offline-answer > [data-cxr-ai-answer]:not(:empty) { clear: both; border-top: 1px solid #dbe2ed; padding-top: 10px; margin-top: 8px; }';
+    answerStyle.setAttribute('data-cxr-answer-style', '1');
+    answerStyle.textContent = '.cxr-offline-answer > [data-cxr-official-answer] { display: flow-root; } .cxr-offline-answer > [data-cxr-ai-answer]:not(:empty) { clear: both; margin: 8px 0 0 16px; padding: 8px 0 8px 14px; border-left: 3px solid #dbe2ed; border-top: 1px solid #eef2f7; }';
     doc.head.append(answerStyle);
 
     const runtime = doc.createElement('script');
-    runtime.setAttribute('data-cxr-offline-runtime', '11');
+    runtime.setAttribute('data-cxr-offline-runtime', '12');
     runtime.textContent = `(${offlineRuntime.toString()})();`;
     doc.body.appendChild(runtime);
   }
@@ -21642,12 +21663,12 @@ Typr["U"] = {
 
   function prepareOfflineHtmlForOpening(html, enableAi) {
     if (!html.includes('cxr-review-meta')) return { html, aiEnabled: false };
-    const current = html.includes('data-cxr-offline-runtime="11"');
+    const current = html.includes('data-cxr-offline-runtime="12"');
     const needsAi = enableAi && html.includes('data-cxr-ai-answer=');
     if (current && !needsAi && html.includes('class="cxr-offline-original"')) return { html, aiEnabled: false };
     const doc = new DOMParser().parseFromString(html, 'text/html');
     const addedLink = addOriginalLink(doc);
-    const previousRuntime = doc.querySelector('script[data-cxr-offline-runtime="1"], script[data-cxr-offline-runtime="2"], script[data-cxr-offline-runtime="3"], script[data-cxr-offline-runtime="4"], script[data-cxr-offline-runtime="5"], script[data-cxr-offline-runtime="6"], script[data-cxr-offline-runtime="7"], script[data-cxr-offline-runtime="8"], script[data-cxr-offline-runtime="9"], script[data-cxr-offline-runtime="10"]');
+    const previousRuntime = doc.querySelector('script[data-cxr-offline-runtime="1"], script[data-cxr-offline-runtime="2"], script[data-cxr-offline-runtime="3"], script[data-cxr-offline-runtime="4"], script[data-cxr-offline-runtime="5"], script[data-cxr-offline-runtime="6"], script[data-cxr-offline-runtime="7"], script[data-cxr-offline-runtime="8"], script[data-cxr-offline-runtime="9"], script[data-cxr-offline-runtime="10"], script[data-cxr-offline-runtime="11"]');
     if (previousRuntime) {
       const previousVersion = previousRuntime.getAttribute('data-cxr-offline-runtime');
       removeReviewPageExtras(doc);
@@ -21659,7 +21680,7 @@ Typr["U"] = {
           }
           appendAiAnswer(doc, panel);
         }
-      } else if (['6', '7', '8', '9', '10'].includes(previousVersion)) {
+      } else if (['6', '7', '8', '9', '10', '11'].includes(previousVersion)) {
         for (const panel of doc.querySelectorAll('.cxr-offline-question > .cxr-offline-answer')) {
           panel.querySelector('[data-cxr-ai-answer]')?.remove();
           appendAiAnswer(doc, panel);
@@ -21668,7 +21689,7 @@ Typr["U"] = {
         prepareQuestionAnswers(doc, Array.from(doc.querySelectorAll('.cxr-offline-question')));
       }
       const oldButton = doc.querySelector('[data-cxr-offline-clear-progress]');
-      const oldActions = ['6', '7', '8', '9', '10'].includes(previousVersion) ? oldButton?.parentElement : null;
+      const oldActions = ['6', '7', '8', '9', '10', '11'].includes(previousVersion) ? oldButton?.parentElement : null;
       oldButton?.remove();
       if (oldActions && oldActions.style.display === 'flex') {
         oldActions.before(...oldActions.children);
@@ -21678,7 +21699,7 @@ Typr["U"] = {
       previousRuntime.remove();
       installOfflineRuntime(doc);
     }
-    const runtime = doc.querySelector('script[data-cxr-offline-runtime="11"]');
+    const runtime = doc.querySelector('script[data-cxr-offline-runtime="12"]');
     if (enableAi && runtime?.textContent === `(${offlineRuntime.toString()})();` && doc.querySelector('[data-cxr-ai-answer]')) {
       const nonce = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
       const policy = doc.createElement('meta');
@@ -23272,6 +23293,13 @@ const cxrReviewAi = (() => {
       let started = false;
       let settled = false;
       const timer = setTimeout(() => {
+        if (finish === 'stop') {
+          try {
+            done(resolve, answerFromJson(json));
+            handle?.abort();
+            return;
+          } catch (_) {}
+        }
         done(reject, new Error('AI 请求超时，请收起后再试。'));
         handle?.abort();
       }, 90000);
@@ -23301,14 +23329,16 @@ const cxrReviewAi = (() => {
         let json = '';
         let finish = '';
         let lastPreview = '';
+        let streamDone = false;
         function consume(chunk) {
+          if (streamDone) return;
           buffer += chunk;
           const events = buffer.split(/\r?\n\r?\n/);
           buffer = events.pop();
           for (const event of events) {
             const data = event.split(/\r?\n/).filter(line => line.startsWith('data:')).map(line => line.slice(5).trimStart()).join('\n');
             if (!data) continue;
-            if (data === '[DONE]') { finish ||= 'stop'; continue; }
+            if (data === '[DONE]') { finish ||= 'stop'; streamDone = true; break; }
             const payload = JSON.parse(data);
             if (payload.error) throw new Error('服务商中断了生成，请核对服务设置或稍后再试。');
             const choice = payload.choices?.[0];
@@ -23326,15 +23356,19 @@ const cxrReviewAi = (() => {
           if (buffer.length > 100000) throw new Error('服务商未返回有效的流式响应。');
         }
         try {
-          while (!settled) {
+          while (!settled && !streamDone) {
             const { value, done: ended } = await reader.read();
             if (ended) break;
             consume(decoder.decode(value, { stream: true }));
           }
           if (settled) return;
-          consume(decoder.decode() + '\n\n');
+          if (!streamDone) consume(decoder.decode() + '\n\n');
           if (finish !== 'stop') throw new Error('AI 回答未完整生成，请收起后再试。');
           done(resolve, answerFromJson(json));
+          if (streamDone) {
+            try { await reader.cancel(); } catch (_) {}
+            handle?.abort();
+          }
         } catch (error) {
           fail(error instanceof SyntaxError ? '服务商未返回有效的流式 JSON。' : error.message);
           try { await reader.cancel(); } catch (_) {}
@@ -23457,7 +23491,87 @@ const cxrReviewAi = (() => {
     }
   }
 
-  return { registerMenu, connectPopup };
+  function connectLocalPage() {
+    if (location.protocol !== 'file:') return;
+    if (!document.querySelector('meta[name="cxr-review-meta"]')) return;
+    if (document.documentElement.dataset.cxrLocalAiReady === '1') return;
+    document.documentElement.dataset.cxrLocalAiReady = '1';
+
+    if (document.head && !document.head.querySelector('style[data-cxr-answer-style]')) {
+      const style = document.createElement('style');
+      style.setAttribute('data-cxr-answer-style', '1');
+      style.textContent = '.cxr-offline-answer > [data-cxr-official-answer] { display: flow-root; } .cxr-offline-answer > [data-cxr-ai-answer]:not(:empty) { clear: both; margin: 8px 0 0 16px; padding: 8px 0 8px 14px; border-left: 3px solid #dbe2ed; border-top: 1px solid #eef2f7; }';
+      document.head.append(style);
+    }
+
+    const page = { doc: document };
+    window.addEventListener('message', event => {
+      if (event.source !== window) return;
+      const { type, index } = event.data || {};
+      const port = event.ports[0];
+      if (type !== 'cxr-review-ai-question' || !Number.isInteger(index) || index < 0 || !port) return;
+      const send = (kind, value) => { try { port.postMessage({ kind, value }); } catch (_) {} };
+      readQuestion(page, index)
+        .then(question => answerQuestion(question, preview => send('preview', preview)))
+        .then(answer => send('done', answer), error => send('error', error.message || '无法查询 AI。'))
+        .finally(() => port.close());
+    });
+
+    if (!document.querySelector('script[data-cxr-offline-runtime="12"]')) {
+      const queryLegacyQuestion = (question, panel) => {
+        if (!panel || panel.dataset.aiState === 'pending' || panel.dataset.aiState === 'ready') return;
+        const index = Array.from(document.querySelectorAll('.cxr-offline-question')).indexOf(question);
+        if (index < 0) return;
+        const heading = document.createElement('strong');
+        const answer = document.createElement('div');
+        const explanation = document.createElement('div');
+        const details = document.createElement('small');
+        answer.style.whiteSpace = 'pre-wrap';
+        explanation.style.whiteSpace = 'pre-wrap';
+        heading.textContent = 'AI 参考答案 · 正在生成…';
+        panel.replaceChildren(heading, answer, explanation, details);
+        panel.dataset.aiState = 'pending';
+        const trigger = question.querySelector('[data-cxr-request-ai]');
+        if (trigger) trigger.disabled = true;
+        readQuestion(page, index)
+          .then(q => answerQuestion(q, preview => {
+            answer.textContent = preview.answer;
+            explanation.textContent = preview.explanation ? '解析：' + preview.explanation : '';
+          }))
+          .then(result => {
+            panel.dataset.aiState = 'ready';
+            heading.textContent = 'AI 参考答案';
+            answer.textContent = result.answer;
+            explanation.textContent = result.explanation ? '解析：' + result.explanation : '';
+            details.textContent = [result.provider, result.model, result.cached ? '本地缓存' : '', result.cacheError ? '未能写入本地缓存' : ''].filter(Boolean).join(' · ');
+          }, error => {
+            delete panel.dataset.aiState;
+            if (trigger) trigger.disabled = false;
+            panel.textContent = '未能取得 AI 参考答案。' + (error?.message || '无法查询 AI。');
+          });
+      };
+      document.addEventListener('click', event => {
+        if (!event.isTrusted) return;
+        const target = event.target;
+        if (!target?.closest) return;
+        const requestAi = target.closest('[data-cxr-request-ai]');
+        if (requestAi) {
+          const question = requestAi.closest('.cxr-offline-question');
+          if (question) queryLegacyQuestion(question, question.querySelector('[data-cxr-ai-answer]'));
+          return;
+        }
+        const toggle = target.closest('[data-cxr-offline-answer-toggle]');
+        if (toggle) {
+          const question = toggle.closest('.cxr-offline-question');
+          if (question && question.classList.contains('is-answer-open') && !question.querySelector('[data-cxr-official-answer]')) {
+            queryLegacyQuestion(question, question.querySelector('[data-cxr-ai-answer]'));
+          }
+        }
+      });
+    }
+  }
+
+  return { registerMenu, connectPopup, connectLocalPage };
 })();
 
 (function () {
@@ -23478,6 +23592,11 @@ const cxrReviewAi = (() => {
 
   cxrHideLegacyExportUi();
   cxrReviewAi.registerMenu();
+
+  if (location.protocol === 'file:') {
+    withDocumentBody(() => cxrReviewAi.connectLocalPage());
+    return;
+  }
 
   const CXR_LIBRARY_KEY = 'cxr_review_library_v1';
   const CXR_DOCK_POSITION_KEY = 'cxr_review_dock_position_v1';
