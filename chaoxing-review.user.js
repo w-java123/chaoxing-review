@@ -2,7 +2,7 @@
 // @name         学习通题目导出-本地复习版
 // @namespace    local.chaoxing-review
 // @license      GPL-3.0
-// @version      1.20.9
+// @version      1.20.10
 // @run-at       document-start
 // @description  学习通考试与作业复习：保留本地复习库；按 Ctrl+S 把当前作业/考试保存为空白离线复习页（只含题目内容、默认未作答）；复习库可选择本地文件夹作为根目录，像文件管理器一样读取目录结构、新建/移动文件夹和 HTML，点条目直接打开复习。
 // @homepageURL  https://github.com/w-java123/chaoxing-review
@@ -17099,6 +17099,44 @@ Typr["U"] = {
     .cxr-link-btn.cxr-link-primary { color: #2f67f6; }
     .cxr-link-btn.cxr-link-danger:hover { background: #fff1f1; color: #b42318; }
     .cxr-row-chevron { margin-left: 2px; color: #a7b4c7; font-size: 24px; line-height: 1; }
+    .cxr-row-tree { min-height: 58px; }
+    .cxr-row-tree .cxr-row-main { gap: 11px; padding: 10px 10px 10px calc(14px + var(--cxr-depth, 0) * 26px); }
+    .cxr-row-tree .cxr-row-icon { width: 34px; height: 34px; border-radius: 9px; }
+    .cxr-row-tree .cxr-row-icon svg { width: 18px; height: 18px; }
+    .cxr-tree-caret {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 20px;
+      height: 20px;
+      flex: 0 0 auto;
+      color: #8c9bb3;
+      transition: transform 0.16s ease, color 0.16s ease;
+    }
+    .cxr-tree-caret svg { width: 14px; height: 14px; }
+    .cxr-row-tree.is-expanded .cxr-tree-caret { transform: rotate(90deg); color: #2f67f6; }
+    .cxr-row-tree:hover .cxr-tree-caret { color: #2f67f6; }
+    .cxr-tree-caret-spacer { width: 20px; flex: 0 0 auto; }
+    .cxr-tree-children { position: relative; border-bottom: 1px solid #eef2f8; }
+    .cxr-tree-children::before {
+      content: "";
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      left: calc(24px + var(--cxr-depth, 0) * 26px);
+      width: 1px;
+      background: #e5ebf5;
+      pointer-events: none;
+    }
+    .cxr-tree-children > .cxr-row:last-child,
+    .cxr-tree-children > .cxr-tree-children:last-child { border-bottom: 0; }
+    .cxr-tree-status {
+      padding: 10px 16px 10px calc(52px + var(--cxr-depth, 0) * 26px);
+      color: #8a97ab;
+      font-size: 12px;
+      border-bottom: 1px solid #eef2f8;
+    }
+    .cxr-tree-status:last-child { border-bottom: 0; }
     .cxr-empty { padding: 74px 24px 80px; text-align: center; }
     .cxr-empty-icon {
       display: inline-flex;
@@ -17473,6 +17511,9 @@ Typr["U"] = {
     let localCurrentPath = [];
     let localFolder = null;
     let localAllFolders = [];
+    const localExpandedPaths = new Set();
+    const localFolderCache = new Map();
+    const localLoadingPaths = new Set();
     let localTotals = { folders: 0, html: 0 };
     let localDefaultPath = [];
     let localNeedsPermission = false;
@@ -17869,6 +17910,10 @@ Typr["U"] = {
       localLoading = false;
     }
 
+    function localPathKey(path) {
+      return JSON.stringify(Array.isArray(path) ? path : []);
+    }
+
     async function activateLocalRoot(handle, opts = {}) {
       if (!localFs || !handle) throw new Error('还没有选择本地目录');
       const loadFolder = opts.loadFolder === true;
@@ -17878,6 +17923,9 @@ Typr["U"] = {
       localNeedsPermission = false;
       localCurrentPath = [];
       localFolder = null;
+      localExpandedPaths.clear();
+      localFolderCache.clear();
+      localLoadingPaths.clear();
       const prefs = readLocalPrefs();
       localDefaultPath = Array.isArray(prefs.defaultPath) ? prefs.defaultPath.map(String).filter(Boolean) : [];
       if (opts.skipFolderScan) return;
@@ -17890,6 +17938,7 @@ Typr["U"] = {
       }
       if (loadFolder) {
         localFolder = await localFs.readFolder(handle, localCurrentPath);
+        localFolderCache.set(localPathKey(localCurrentPath), localFolder);
       }
     }
 
@@ -17914,7 +17963,25 @@ Typr["U"] = {
           if (resetCurrent) localCurrentPath = [];
           if (targetPath) localCurrentPath = targetPath;
           if (!localFs.folderPathExists(localAllFolders, localCurrentPath)) localCurrentPath = [];
-          localFolder = await localFs.readFolder(handle, localCurrentPath);
+          for (const key of Array.from(localExpandedPaths)) {
+            let p = [];
+            try { p = JSON.parse(key); } catch (_) { localExpandedPaths.delete(key); continue; }
+            if (!localFs.folderPathExists(localAllFolders, p)) localExpandedPaths.delete(key);
+          }
+          for (const key of Array.from(localFolderCache.keys())) {
+            let p = [];
+            try { p = JSON.parse(key); } catch (_) { localFolderCache.delete(key); continue; }
+            if (!localFs.folderPathExists(localAllFolders, p)) localFolderCache.delete(key);
+          }
+          const currentKey = localPathKey(localCurrentPath);
+          const keysToRead = Array.from(new Set([currentKey, ...localExpandedPaths]));
+          await Promise.all(keysToRead.map(async key => {
+            let p = [];
+            try { p = JSON.parse(key); } catch (_) { return; }
+            const data = await localFs.readFolder(handle, p);
+            localFolderCache.set(key, data);
+            if (key === currentKey) localFolder = data;
+          }));
           localNeedsPermission = false;
         } finally {
           localLoading = false;
@@ -17926,6 +17993,34 @@ Typr["U"] = {
         await task;
       } finally {
         if (localRefreshPromise === task) localRefreshPromise = null;
+      }
+    }
+
+    async function toggleLocalFolder(folderPath) {
+      if (!localMode || !localRootHandle || !localFs) return;
+      const key = localPathKey(folderPath);
+      if (localExpandedPaths.has(key)) {
+        localExpandedPaths.delete(key);
+        render();
+        return;
+      }
+      localExpandedPaths.add(key);
+      if (localFolderCache.has(key)) {
+        render();
+        return;
+      }
+      localLoadingPaths.add(key);
+      render();
+      try {
+        const data = await localFs.readFolder(localRootHandle, folderPath);
+        localFolderCache.set(key, data);
+      } catch (error) {
+        localExpandedPaths.delete(key);
+        if (isLocalPermissionError(error)) markLocalPermissionLost();
+        toast(`展开文件夹失败：${localErrorMessage(error)}`, 'error', 5200);
+      } finally {
+        localLoadingPaths.delete(key);
+        if (view === 'library') render();
       }
     }
 
@@ -17992,6 +18087,14 @@ Typr["U"] = {
     }
 
     function findLocalExam(folderPath, fileName) {
+      const cached = localFolderCache.get(localPathKey(folderPath));
+      if (cached && Array.isArray(cached.exams)) {
+        const hit = cached.exams.find(exam =>
+          String(exam.fileName) === String(fileName) &&
+          localFs.pathEquals(exam.folderPath || [], folderPath || [])
+        );
+        if (hit) return hit;
+      }
       if (!localFolder || !Array.isArray(localFolder.exams)) return null;
       return localFolder.exams.find(exam =>
         String(exam.fileName) === String(fileName) &&
@@ -18089,15 +18192,31 @@ Typr["U"] = {
         </div>`;
     }
 
-    function renderLocalFolderRow(folder) {
+    function renderLocalFolderRow(folder, depth = 0) {
       const info = localFolderInfo(folder.path);
       const directFolders = info ? info.directFolderCount : 0;
       const directHtml = info ? info.directHtmlCount : 0;
       const meta = `本地文件夹 · ${directFolders} 个子文件夹 · ${directHtml} 个 HTML`;
-      const pathValue = escapeHtml(JSON.stringify(folder.path || []));
+      const key = localPathKey(folder.path || []);
+      const pathValue = escapeHtml(key);
+      const expanded = localExpandedPaths.has(key);
+      const loading = localLoadingPaths.has(key);
+      let childrenHtml = '';
+      if (expanded) {
+        if (loading) {
+          childrenHtml = `<div class="cxr-tree-children" style="--cxr-depth:${depth}"><div class="cxr-tree-status" style="--cxr-depth:${depth + 1}">正在读取…</div></div>`;
+        } else {
+          const cached = localFolderCache.get(key);
+          const inner = renderLocalTreeRows(cached, depth + 1);
+          childrenHtml = `<div class="cxr-tree-children" style="--cxr-depth:${depth}">${inner || `<div class="cxr-tree-status" style="--cxr-depth:${depth + 1}">空文件夹</div>`}</div>`;
+        }
+      }
       return `
-        <div class="cxr-row">
-          <button type="button" class="cxr-row-main" data-cxr-action="open-local-folder" data-local-path="${pathValue}">
+        <div class="cxr-row cxr-row-tree${expanded ? ' is-expanded' : ''}" style="--cxr-depth:${depth}">
+          <button type="button" class="cxr-row-main" data-cxr-action="toggle-local-folder" data-local-path="${pathValue}" aria-expanded="${expanded ? 'true' : 'false'}">
+            <span class="cxr-tree-caret" aria-hidden="true">
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.5l4.5 4.5L6 12.5"/></svg>
+            </span>
             <span class="cxr-row-icon cxr-folder-icon">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"><path d="M3 7.5A2.5 2.5 0 0 1 5.5 5H10l2 2h6.5A2.5 2.5 0 0 1 21 9.5v8A2.5 2.5 0 0 1 18.5 20h-13A2.5 2.5 0 0 1 3 17.5z"/></svg>
             </span>
@@ -18107,14 +18226,14 @@ Typr["U"] = {
             </span>
           </button>
           <div class="cxr-row-actions">
+            <button type="button" class="cxr-link-btn" data-cxr-action="new-folder" data-local-path="${pathValue}" title="在此文件夹下新建子文件夹">新建</button>
             <button type="button" class="cxr-link-btn" data-cxr-action="rename-folder" data-local-path="${pathValue}">重命名</button>
             <button type="button" class="cxr-link-btn cxr-link-danger" data-cxr-action="delete-folder" data-local-path="${pathValue}">删除</button>
-            <span class="cxr-row-chevron" aria-hidden="true">›</span>
           </div>
-        </div>`;
+        </div>${childrenHtml}`;
     }
 
-    function renderLocalExamRow(exam) {
+    function renderLocalExamRow(exam, depth = 0) {
       const sourceLabel = extractionSourceMeta(exam.extractionSource, exam.sourceUrl).label;
       const questionCount = Number(exam.questionCount) || 0;
       const sizeLabel = exam.size ? ` · ${Math.max(1, Math.round(Number(exam.size) / 1024))} KB` : '';
@@ -18125,8 +18244,9 @@ Typr["U"] = {
       const fileNameValue = escapeHtml(exam.fileName || '');
       const pillLabel = exam.hasMeta ? '离线 HTML' : 'HTML 文件';
       return `
-        <div class="cxr-row cxr-row-exam cxr-row-has-offline">
+        <div class="cxr-row cxr-row-tree cxr-row-exam cxr-row-has-offline" style="--cxr-depth:${depth}">
           <button type="button" class="cxr-row-main" data-cxr-action="open-local-exam" data-local-path="${folderPathValue}" data-local-file="${fileNameValue}">
+            <span class="cxr-tree-caret-spacer" aria-hidden="true"></span>
             <span class="cxr-row-icon cxr-exam-icon">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M7 3.5h10a2 2 0 0 1 2 2v13a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-13a2 2 0 0 1 2-2Z"/><path d="M8.5 9h7M8.5 13h7M8.5 17h4.5"/></svg>
             </span>
@@ -18143,6 +18263,16 @@ Typr["U"] = {
             <button type="button" class="cxr-link-btn cxr-link-danger" data-cxr-action="delete-exam" data-local-path="${folderPathValue}" data-local-file="${fileNameValue}">删除</button>
           </div>
         </div>`;
+    }
+
+    function renderLocalTreeRows(data, depth = 0) {
+      if (!data) return '';
+      const folders = Array.isArray(data.folders) ? data.folders : [];
+      const exams = Array.isArray(data.exams) ? data.exams : [];
+      return [
+        ...folders.map(folder => renderLocalFolderRow(folder, depth)),
+        ...exams.map(exam => renderLocalExamRow(exam, depth))
+      ].join('');
     }
 
     function renderLocalBreadcrumbs() {
@@ -18201,10 +18331,7 @@ Typr["U"] = {
       }
       const folders = (localFolder && Array.isArray(localFolder.folders)) ? localFolder.folders : [];
       const exams = (localFolder && Array.isArray(localFolder.exams)) ? localFolder.exams : [];
-      const rows = [
-        ...folders.map(renderLocalFolderRow),
-        ...exams.map(renderLocalExamRow)
-      ].join('');
+      const rows = renderLocalTreeRows(localFolder, 0);
       const empty = !rows;
       const toolsHtml = `
         <button type="button" class="cxr-btn" data-cxr-action="pick-local-dir" title="点击更换本地目录">本地目录：${escapeHtml(localRootName)}</button>
@@ -19074,6 +19201,11 @@ Typr["U"] = {
         }
         return;
       }
+      if (action === 'toggle-local-folder') {
+        if (!localMode || !localRootHandle) return;
+        await toggleLocalFolder(parseLocalPathAttr(target));
+        return;
+      }
       if (action === 'open-local-folder') {
         if (!localMode || !localRootHandle) return;
         const folderPath = parseLocalPathAttr(target);
@@ -19140,11 +19272,14 @@ Typr["U"] = {
         return;
       }
       if (action === 'new-folder') {
+        const hasTargetPath = !!(target && target.dataset && target.dataset.localPath);
+        const parentPath = hasTargetPath ? parseLocalPathAttr(target) : localCurrentPath;
         const name = await promptText('新建文件夹', '', '例如：Linux操作系统', '新建');
         if (name === null) return;
         if (localMode && localRootHandle && localFs) {
           try {
-            const created = await localFs.createFolder(localRootHandle, localCurrentPath, name);
+            const created = await localFs.createFolder(localRootHandle, parentPath, name);
+            if (hasTargetPath && parentPath.length) localExpandedPaths.add(localPathKey(parentPath));
             await refreshLocalState({ renderAfter: true });
             toast(`已新建文件夹：${created.name}`, 'success');
           } catch (error) {
@@ -19178,6 +19313,18 @@ Typr["U"] = {
               localDefaultPath = [...parentPath, trimmed, ...localDefaultPath.slice(folderPath.length)];
               writeLocalPrefs({ defaultPath: localDefaultPath });
             }
+            const nextExpanded = new Set();
+            for (const key of localExpandedPaths) {
+              let p = [];
+              try { p = JSON.parse(key); } catch (_) { continue; }
+              if (p.length >= folderPath.length && localFs.pathEquals(p.slice(0, folderPath.length), folderPath)) {
+                nextExpanded.add(localPathKey([...parentPath, trimmed, ...p.slice(folderPath.length)]));
+              } else {
+                nextExpanded.add(key);
+              }
+            }
+            localExpandedPaths.clear();
+            nextExpanded.forEach(key => localExpandedPaths.add(key));
             await refreshLocalState({ renderAfter: true });
             toast('文件夹已重命名', 'success');
           } catch (error) {
